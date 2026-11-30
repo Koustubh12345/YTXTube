@@ -75,18 +75,82 @@ class PlayerState(private val scope: CoroutineScope) {
     var autoPlayEnabled by mutableStateOf(true)
         private set
     var videoZoom by mutableFloatStateOf(1f)
-    var zoomToFill by mutableStateOf(false)
 
-    fun resetZoom() { videoZoom = 1f; zoomToFill = false }
+    /** Fit / Zoom-to-fill / Stretch (#47: stretch was requested alongside zoom). */
+    var aspectMode by mutableStateOf(VideoAspectMode.FIT)
+
+    val zoomToFill: Boolean get() = aspectMode == VideoAspectMode.FILL
+
+    fun resetZoom() { videoZoom = 1f; aspectMode = VideoAspectMode.FIT }
 
     fun toggleZoomToFill() {
-        zoomToFill = !zoomToFill
-        actionMessage = if (zoomToFill) "Zoomed to fill screen" else "Fit to screen"
+        aspectMode = when (aspectMode) {
+            VideoAspectMode.FIT -> VideoAspectMode.FILL
+            VideoAspectMode.FILL -> VideoAspectMode.STRETCH
+            VideoAspectMode.STRETCH -> VideoAspectMode.FIT
+        }
+        actionMessage = when (aspectMode) {
+            VideoAspectMode.FILL -> "Zoomed to fill screen"
+            VideoAspectMode.STRETCH -> "Stretched to fill screen"
+            VideoAspectMode.FIT -> "Fit to screen"
+        }
     }
 
     fun toggleAutoPlay() {
         autoPlayEnabled = !autoPlayEnabled
         actionMessage = if (autoPlayEnabled) "Autoplay on" else "Autoplay off"
+    }
+
+    // --- Sleep timer (#37) -------------------------------------------------
+    /** Minutes remaining on the sleep timer, or null when no timer is set. */
+    var sleepTimerMinutes by mutableStateOf<Int?>(null)
+        private set
+
+    /** Stop when the current video/track ends instead of after N minutes. */
+    var sleepAtEndOfVideo by mutableStateOf(false)
+        private set
+
+    private var sleepJob: Job? = null
+    private var sleepEndsAtMs = 0L
+
+    val sleepTimerLabel: String
+        get() = when {
+            sleepAtEndOfVideo -> "End of video"
+            sleepTimerMinutes != null -> {
+                val remainMs = (sleepEndsAtMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                val mins = kotlin.math.ceil(remainMs / 60_000.0).toInt()
+                "$mins min"
+            }
+            else -> "Off"
+        }
+
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel(); sleepJob = null
+        sleepAtEndOfVideo = false
+        sleepTimerMinutes = minutes
+        if (minutes == null) { actionMessage = "Sleep timer off"; return }
+        sleepEndsAtMs = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
+        actionMessage = "Sleep timer: $minutes minutes"
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            sleepTimerMinutes = null
+            // Stop playback and do not let autoplay continue afterwards.
+            controller?.pause()
+            actionMessage = "Sleep timer ended"
+        }
+    }
+
+    fun enableSleepAtEndOfVideo(enabled: Boolean) {
+        sleepJob?.cancel(); sleepJob = null
+        sleepTimerMinutes = null
+        sleepAtEndOfVideo = enabled
+        actionMessage = if (enabled) "Will stop at end of video" else "Sleep timer off"
+    }
+
+    fun clearSleepTimer() {
+        sleepJob?.cancel(); sleepJob = null
+        sleepTimerMinutes = null
+        sleepAtEndOfVideo = false
     }
 
     fun toggleShuffle() {
@@ -176,6 +240,14 @@ class PlayerState(private val scope: CoroutineScope) {
     var expanded by mutableStateOf(false)
 
     var fullscreen by mutableStateOf(false)
+
+    /** Screen lock (#51): blocks player touch controls to prevent mistouches. */
+    var screenLocked by mutableStateOf(false)
+
+    fun setScreenLock(locked: Boolean) {
+        screenLocked = locked
+        actionMessage = if (locked) "Screen locked" else "Screen unlocked"
+    }
 
     /** Portrait videos go edge-to-edge without rotating the device, exactly like YouTube. */
     var portraitFullscreen by mutableStateOf(false)
@@ -283,6 +355,9 @@ class PlayerState(private val scope: CoroutineScope) {
         Log.i("YTXTubeTime", "open ${item.id}")
         if (startPlayback) Net.prewarmMediaConnection()
         current = item
+        screenLocked = false
+        // Record every play locally so Watch History works signed out too (#54).
+        WatchHistory.record(item)
         if (isMusicMode) RecentMusic.record(item)
         details = null
         error = null
@@ -1002,6 +1077,13 @@ class PlayerState(private val scope: CoroutineScope) {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
                 val p = controller ?: return
+                if (sleepAtEndOfVideo) {
+                    // Sleep timer "End of video" (#37): stop here, no autoplay.
+                    sleepAtEndOfVideo = false
+                    p.pause()
+                    actionMessage = "Sleep timer ended"
+                    return
+                }
                 if (p.repeatMode == Player.REPEAT_MODE_ONE) return
                 if (p.currentMediaItemIndex + 1 < p.mediaItemCount) {
                     p.seekTo(p.currentMediaItemIndex + 1, 0L)
@@ -1143,5 +1225,8 @@ fun rememberPlayerState(): PlayerState {
 }
 
 enum class PlayerSheet { Quality, Comments, Queue, Settings, Speed, Audio, Subtitles }
+
+/** How the video surface is fitted into its box. STRETCH distorts to fill (#47). */
+enum class VideoAspectMode { FIT, FILL, STRETCH }
 
 private const val TAG = "YTXTube"

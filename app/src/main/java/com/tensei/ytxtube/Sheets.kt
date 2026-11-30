@@ -86,6 +86,41 @@ fun VideoOptionsSheet(video: VideoItem, player: PlayerState, onDismiss: () -> Un
         if (Account.signedIn) {
             OptionRow(Icons.Rounded.WatchLater, "Save to Watch later") { player.saveToWatchLater(video); onDismiss() }
         }
+        // Save to an on-device playlist (#40) — works without an account.
+        var showPlaylists by remember { mutableStateOf(false) }
+        var newPlaylistName by remember { mutableStateOf("") }
+        OptionRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Save to playlist") {
+            LocalPlaylists.load()
+            showPlaylists = !showPlaylists
+        }
+        if (showPlaylists) {
+            LocalPlaylists.playlists.forEach { playlist ->
+                OptionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, playlist.name) {
+                    val added = LocalPlaylists.add(playlist.name, video)
+                    player.actionMessage = if (added) "Saved to ${playlist.name}" else "Already in ${playlist.name}"
+                    onDismiss()
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    placeholder = { Text("New playlist name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                PillButton("Create & save", onClick = {
+                    val created = LocalPlaylists.create(newPlaylistName)
+                    LocalPlaylists.add(created.name, video)
+                    player.actionMessage = "Saved to ${created.name}"
+                    onDismiss()
+                })
+            }
+        }
         OptionRow(Icons.Rounded.Share, "Share") {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/${video.id}")

@@ -133,7 +133,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Pin the system-bar icon colours to the APP theme from the start.
+        // The default edge-to-edge style follows the PHONE's night mode, so
+        // on a light-system phone running the app in dark mode the window
+        // style fights the theme and the status icons flip dark (invisible)
+        // after events like returning from landscape video.
+        val darkBars = when (ThemeSettings.mode) {
+            "dark", "amoled" -> true
+            "light" -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        val barStyle = if (darkBars) {
+            androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        } else {
+            androidx.activity.SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            )
+        }
+        enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
         setHighestRefreshRate()
         enableHdrOutput()
 
@@ -276,6 +295,9 @@ fun YtxTubeApp() {
 
 
     LaunchedEffect(tab) { if (tab == Tab.Shorts && player.isPlaying) player.togglePlay() }
+    LaunchedEffect(ShortsSuggestionSettings.enabled) {
+        if (!ShortsSuggestionSettings.enabled && tab == Tab.Shorts) tab = Tab.Home
+    }
     LaunchedEffect(openSearch) { if (openSearch) search.reset() }
 
     var channelState by remember { mutableStateOf<ChannelState?>(null) }
@@ -287,6 +309,30 @@ fun YtxTubeApp() {
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(1_400)
         updateState.check()
+    }
+    // Warm the Shorts feed + the first few stream extractions in the
+    // background so opening the Shorts tab is instant instead of waiting on
+    // feed requests and per-Short extraction.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(2_000)
+        runCatching {
+            val page = InnerTube.shorts()
+            if (page.videos.isNotEmpty()) {
+                ShortsWarmCache.store(page)
+                StreamCache.prefetchAll(page.videos.take(3).map { it.id })
+            }
+        }
+    }
+    // TV: a D-pad remote is dead until something holds focus, and focus is
+    // lost whenever the focused screen leaves composition. Give the bottom
+    // bar focus on every tab change so the remote always has a starting
+    // point — from the bar, spatial navigation reaches search, cards, rows.
+    val tvBarFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(tab) {
+        if (TvMode.isTv) {
+            kotlinx.coroutines.delay(80)
+            runCatching { tvBarFocus.requestFocus() }
+        }
     }
     LaunchedEffect(updateState.message) {
         updateState.message?.let { message ->
@@ -360,9 +406,14 @@ fun YtxTubeApp() {
     }
     val hasMini = player.current != null
 
-    val contentPadding = PaddingValues(
-        bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 16.dp,
-    )
+    val contentPadding = if (TvMode.isTv) {
+        // TV navigates from a right-side rail instead of the bottom bar.
+        PaddingValues(end = 92.dp, bottom = (if (hasMini) MiniHeight + MiniGap else 0.dp) + 24.dp)
+    } else {
+        PaddingValues(
+            bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 16.dp,
+        )
+    }
 
 
     val activity = LocalContext.current as Activity
@@ -434,9 +485,22 @@ fun YtxTubeApp() {
     val isTabletOrTv = TvMode.isTv || LocalConfiguration.current.smallestScreenWidthDp >= 600
 
     val fullscreenBeforePip = remember { mutableStateOf(false) }
+    // Fixed-landscape devices (car head units, #50) cannot rotate to portrait,
+    // so the automatic landscape fullscreen would instantly re-engage after
+    // every exit and Minimize would look dead. Once the user leaves the
+    // automatic fullscreen, suppress it until they ask for fullscreen again
+    // or open another video.
+    var autoFullscreenSuppressed by remember { mutableStateOf(false) }
+    LaunchedEffect(player.current?.id) { autoFullscreenSuppressed = false }
+    // TV: a video opens straight into the fullscreen player, like YouTube
+    // TV. The inline expanded player never received D-pad focus on TV, so
+    // opening a video from Home looked like nothing played.
+    LaunchedEffect(player.current?.id, playerOpen) {
+        if (TvMode.isTv && playerOpen && !player.isMusicMode) player.fullscreen = true
+    }
     val showFullscreen = if (pip.active) fullscreenBeforePip.value
         else if (isTabletOrTv) (playerOpen && (player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
-        else (playerOpen && (landscape || player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
+        else (playerOpen && ((landscape && !autoFullscreenSuppressed) || player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
     SideEffect { if (!pip.active) fullscreenBeforePip.value = showFullscreen }
     LaunchedEffect(showFullscreen) { player.fullscreen = showFullscreen }
     SystemBarsHidden(showFullscreen)
@@ -444,17 +508,30 @@ fun YtxTubeApp() {
     fun exitFullscreen() {
         player.portraitFullscreen = false
         player.fullscreen = false
-        player.expanded = true
+        // TV has no inline player page to fall back to — leaving the
+        // fullscreen player closes it and returns to browsing.
+        player.expanded = !TvMode.isTv
+        if (landscape) autoFullscreenSuppressed = true
         orientation.exitFullscreen()
+    }
+
+    fun minimizeFromFullscreen() {
+        // Minimize (#50): leave fullscreen AND collapse to the mini player so
+        // the user can keep browsing while playback continues.
+        player.portraitFullscreen = false
+        player.fullscreen = false
+        if (landscape) autoFullscreenSuppressed = true
+        orientation.exitFullscreen()
+        player.expanded = false
     }
 
     fun toggleFullscreen() {
         when {
             showFullscreen -> exitFullscreen()
             // A vertical video fills the portrait screen instead of being letterboxed in landscape.
-            player.portraitVideo -> player.portraitFullscreen = true
-            isTabletOrTv -> player.fullscreen = true
-            else -> orientation.enterFullscreen()
+            player.portraitVideo -> { autoFullscreenSuppressed = false; player.portraitFullscreen = true }
+            isTabletOrTv -> { autoFullscreenSuppressed = false; player.fullscreen = true }
+            else -> { autoFullscreenSuppressed = false; orientation.enterFullscreen() }
         }
     }
 
@@ -608,6 +685,7 @@ fun YtxTubeApp() {
                 Tab.Home -> HomeScreen(
                     lib, contentPadding, onOpen = player::open, onSearch = { openSearch = true },
                     onSignIn = { signingIn = true }, onAccount = { openSettings = true },
+                    onOpenShorts = { item -> shortsEntry = item },
                     scrollToTop = scrollToTop[Tab.Home] ?: 0,
                 )
                 Tab.Music -> MusicScreen(
@@ -632,6 +710,7 @@ fun YtxTubeApp() {
                 )
                 Tab.Library -> LibraryScreen(
                     lib, contentPadding, onOpen = player::open, onOpenPlaylist = { ref -> if (ref.id == "DL") tab = Tab.Downloads else openPlaylist = ref },
+                    onOpenShorts = { shortsEntry = it },
                     onOpenChannel = { url ->
                         player.expanded = false
                         if (channelState?.url != url) channelState = ChannelState(url, scope)
@@ -849,8 +928,22 @@ fun YtxTubeApp() {
 
 
         val showBottomBar = !openSettings && shortsEntry == null && !pip.active && (tab != Tab.Shorts || !isShortsCommentsOpen)
+        // TV gets a YouTube-TV-style side rail (right edge) instead of the
+        // bottom bar; phones/tablets keep the liquid bottom bar as-is.
+        if (TvMode.isTv && showBottomBar) {
+            val railTabs = Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }
+            TvSideRail(
+                tabs = railTabs,
+                selected = tab,
+                focusRequester = tvBarFocus,
+                onSelect = { selectTab(it) },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 10.dp),
+            )
+        }
         AnimatedVisibility(
-            visible = showBottomBar,
+            visible = showBottomBar && !TvMode.isTv,
             enter = slideInVertically(tween(260, easing = Motion.Emphasized)) { it } + fadeIn(tween(160)),
             exit = slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(tween(140)),
             modifier = Modifier
@@ -859,14 +952,21 @@ fun YtxTubeApp() {
                 .widthIn(max = NavWidth)
                 .fillMaxWidth(),
         ) {
+            // The bar renders only the visible tabs (Shorts can be hidden by
+            // the suggestions toggle), so the indicator index and the tab
+            // count must come from that same filtered list — using the full
+            // Tab.entries here shifted the pill one slot off its tab.
+            val visibleTabs = Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }
             LiquidBottomBar(
-                selectedTabIndex = { Tab.entries.indexOf(tab) },
-                onTabSelected = { index -> Tab.entries.getOrNull(index)?.let(selectTab) },
+                selectedTabIndex = { visibleTabs.indexOf(tab).coerceAtLeast(0) },
+                onTabSelected = { index -> visibleTabs.getOrNull(index)?.let(selectTab) },
                 backdrop = pageBackdrop,
+                tabsCount = visibleTabs.size,
                 isDarkSurface = tab == Tab.Shorts,
                 modifier = Modifier.fillMaxWidth(),
+                focusRequester = tvBarFocus,
             ) {
-                Tab.entries.forEach { t ->
+                visibleTabs.forEach { t ->
                     LiquidNavTab(t, t == tab, isDarkSurface = tab == Tab.Shorts) { selectTab(t) }
                 }
             }
@@ -895,7 +995,7 @@ fun YtxTubeApp() {
 
         if (showFullscreen) {
             Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop)) {
-                FullscreenPlayer(player, onExit = { exitFullscreen() })
+                FullscreenPlayer(player, onExit = { exitFullscreen() }, onMinimize = { minimizeFromFullscreen() })
             }
         } else if (showPlayer) {
             Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop)) {
@@ -1082,7 +1182,7 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Tab.entries.forEach { t ->
+            Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }.forEach { t ->
                 val active = t == selected
                 val contentColor by animateColorAsState(
                     if (active) c.onSurface else c.onSurfaceVariant,

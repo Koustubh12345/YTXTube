@@ -6,13 +6,14 @@ plugins {
 android {
     namespace = "com.tensei.ytxtube"
     compileSdk = 37
+    compileSdkMinor = 0
 
     defaultConfig {
         applicationId = "com.tensei.ytxtube"
         minSdk = 24
         targetSdk = 36
-        versionCode = 220
-        versionName = "2.2.0"
+        versionCode = 230
+        versionName = "2.3.0"
     }
 
     signingConfigs {
@@ -127,6 +128,7 @@ dependencies {
     implementation("io.github.kyant0:shapes:1.2.1")
 
     implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-muxer:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")

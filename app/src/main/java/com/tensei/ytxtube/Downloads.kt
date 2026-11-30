@@ -39,6 +39,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
@@ -75,6 +76,9 @@ class DownloadTask(
     var status by mutableStateOf(status)
         internal set
     var error by mutableStateOf<String?>(null)
+        internal set
+    /** Local copy of the thumbnail, saved with the download so it shows offline. */
+    var thumbFile by mutableStateOf<String?>(null)
         internal set
 
     val progress: Float
@@ -138,7 +142,35 @@ object Downloads {
         }
 
     private lateinit var dir: File
+    private var appContext: Context? = null
     private lateinit var prefs: android.content.SharedPreferences
+
+    /**
+     * Downloads must NOT inherit the shared client's 45-second call timeout:
+     * it killed every long download mid-stream, and the retry then wiped the
+     * partial file — the "downloads crawl, then cancel and restart at ~5%"
+     * bug. This client shares the pool but has no call timeout.
+     */
+    private val downloadClient: okhttp3.OkHttpClient by lazy {
+        Net.client.newBuilder()
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            // The shared client's dispatcher caps at 5 requests per host,
+            // which strangled the parallel chunk lanes. Downloads get their
+            // own dispatcher so all lanes really run at once — the video
+            // server throttles per connection, so lanes are what make
+            // downloads fast.
+            .dispatcher(
+                okhttp3.Dispatcher().apply {
+                    maxRequests = 32
+                    maxRequestsPerHost = 12
+                },
+            )
+            .build()
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     private val pumpLock = Any()
@@ -156,6 +188,7 @@ object Downloads {
 
     fun init(context: Context) {
         if (initialized) return
+        appContext = context.applicationContext
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val customPath = prefs.getString(KEY_CUSTOM_DIR, null)
         val targetDir = if (!customPath.isNullOrBlank()) {
@@ -343,9 +376,8 @@ object Downloads {
 
     fun resume(task: DownloadTask) {
         if (task.status != DownloadStatus.Paused && task.status != DownloadStatus.Failed) return
-        deleteWork(task)
-        task.downloaded = 0L
-        task.total = -1L
+        // Keep the partial files: the transfer resumes from the bytes on
+        // disk instead of starting the whole download over.
         task.error = null
         task.status = DownloadStatus.Queued
         persist()
@@ -394,13 +426,16 @@ object Downloads {
     private fun pump() {
         synchronized(pumpLock) {
             while (jobs.size < MAX_ACTIVE) {
-                val next = tasks.firstOrNull { it.status == DownloadStatus.Queued } ?: return
+                val next = tasks.firstOrNull { it.status == DownloadStatus.Queued } ?: break
                 next.status = DownloadStatus.Downloading
                 val job = scope.launch(start = CoroutineStart.LAZY) { execute(next) }
                 jobs[next.key] = job
                 job.start()
             }
         }
+        // Keep the process alive in the background while anything is
+        // transferring; stop the service when the queue drains.
+        DownloadService.sync(appContext)
     }
 
     private suspend fun execute(task: DownloadTask) {
@@ -409,15 +444,17 @@ object Downloads {
             while (true) {
                 try {
                     runDownload(task)
+                    fetchThumbnail(task)
                     return
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    if (attempt < 2) {
+                    if (attempt < 3) {
                         attempt++
                         StreamCache.invalidate(task.videoId)
-                        deleteWork(task)
-                        task.downloaded = 0L
+                        // Deliberately keep the .part files — the retry
+                        // resumes from them (fresh stream URLs, same bytes),
+                        // it does not restart from zero.
                         kotlinx.coroutines.delay(1000L * attempt)
                         continue
                     }
@@ -432,7 +469,7 @@ object Downloads {
             Log.w(TAG, "download ${task.key} failed", t)
             task.error = t.message ?: "Download failed"
             task.status = DownloadStatus.Failed
-            deleteWork(task)
+            // Partial files stay on disk so Resume continues where it stopped.
         } finally {
             jobs.remove(task.key)
             persist()
@@ -451,7 +488,7 @@ object Downloads {
             val work = workFile(task, "audio")
             val remote = probe(audio.content)
             task.total = remote.total
-            val aDone = AtomicLong(if (work.exists()) work.length() else 0L)
+            val aDone = AtomicLong(0)
             val received = transfer(audio.content, work, remote) { n -> report(task, aDone.addAndGet(n)) }
             if (received != remote.total || work.length() != remote.total) {
                 throw IOException("Audio download incomplete (${work.length()} of ${remote.total} bytes)")
@@ -462,6 +499,7 @@ object Downloads {
                 work.copyTo(target, overwrite = true)
                 work.delete()
             }
+            File(work.path + ".chunks").delete()
             task.total = target.length()
             task.downloaded = task.total
             task.status = DownloadStatus.Complete
@@ -477,7 +515,7 @@ object Downloads {
             val work = workFile(task, "video")
             val remote = probe(muxed.content)
             task.total = remote.total
-            val mDone = AtomicLong(if (work.exists()) work.length() else 0L)
+            val mDone = AtomicLong(0)
             val received = transfer(muxed.content, work, remote) { n -> report(task, mDone.addAndGet(n)) }
             if (received != remote.total || work.length() != remote.total) {
                 throw IOException("Download incomplete (${work.length()} of ${remote.total} bytes)")
@@ -488,6 +526,7 @@ object Downloads {
                 work.copyTo(target, overwrite = true)
                 work.delete()
             }
+            File(work.path + ".chunks").delete()
             task.total = target.length()
             task.downloaded = task.total
         } else {
@@ -496,8 +535,7 @@ object Downloads {
             task.total = option.estimatedBytes
             val vWork = workFile(task, "video")
             val aWork = workFile(task, "audio")
-            vWork.delete()
-            aWork.delete()
+            // Existing .part files are resumed by the transfer, not wiped.
 
             val vRemote = probe(video.content)
             val aRemote = probe(audio.content)
@@ -528,9 +566,11 @@ object Downloads {
 
             val target = task.file
             target.delete()
-            mux(vWork, aWork, target, option.container)
+            muxFast(vWork, aWork, target, option.container)
             vWork.delete()
             aWork.delete()
+            File(vWork.path + ".chunks").delete()
+            File(aWork.path + ".chunks").delete()
             if (!target.exists() || target.length() <= 0L) throw IOException("Could not finish the download")
             task.total = target.length()
             task.downloaded = task.total
@@ -572,10 +612,10 @@ object Downloads {
                 .build()
         }
 
-        var res = runCatching { Net.client.newCall(makeProbeRequest(url, false)).execute() }.getOrNull()
+        var res = runCatching { downloadClient.newCall(makeProbeRequest(url, false)).execute() }.getOrNull()
         if (res == null || !res.isSuccessful) {
             res?.close()
-            res = runCatching { Net.client.newCall(makeProbeRequest(url, true)).execute() }.getOrNull()
+            res = runCatching { downloadClient.newCall(makeProbeRequest(url, true)).execute() }.getOrNull()
         }
         val response = res ?: throw IOException("Could not connect to video server")
         response.use {
@@ -589,7 +629,26 @@ object Downloads {
         }
     }
 
+    /**
+     * Moves bytes for one stream into [file]. When the server honours range
+     * requests (googlevideo does), the file is fetched as parallel chunks —
+     * a single connection is throttled to a trickle, several together are
+     * not — with each chunk resumable via a sidecar bitmap. Otherwise it
+     * falls back to a single resumable stream. [onProgress] receives byte
+     * deltas, starting with the already-on-disk baseline.
+     */
     private suspend fun transfer(
+        url: String,
+        file: File,
+        remote: Remote,
+        onProgress: (Long) -> Unit,
+    ): Long {
+        val total = remote.total
+        if (total > 0 && remote.ranges) return transferChunked(url, file, total, onProgress)
+        return transferSequential(url, file, remote, onProgress)
+    }
+
+    private suspend fun transferSequential(
         url: String,
         file: File,
         remote: Remote,
@@ -597,6 +656,7 @@ object Downloads {
     ): Long {
         var downloaded = if (file.exists()) file.length() else 0L
         if (remote.total > 0 && downloaded >= remote.total) return downloaded
+        if (downloaded > 0) onProgress(downloaded)
 
         var attempts = 0
         val maxAttempts = 5
@@ -613,7 +673,7 @@ object Downloads {
                     reqBuilder.header("Range", "bytes=$downloaded-")
                 }
 
-                Net.client.newCall(reqBuilder.build()).execute().use { response ->
+                downloadClient.newCall(reqBuilder.build()).execute().use { response ->
                     if (response.code != 200 && response.code != 206) {
                         throw HttpStatusException(response.code)
                     }
@@ -627,7 +687,13 @@ object Downloads {
                         } else {
                             raf.seek(0)
                             raf.setLength(0)
-                            downloaded = 0L
+                            if (downloaded > 0) {
+                                // The server ignored the Range and restarted
+                                // the body — the baseline bytes are being
+                                // fetched again, so don't double-count them.
+                                onProgress(-downloaded)
+                                downloaded = 0L
+                            }
                         }
 
                         while (true) {
@@ -662,6 +728,164 @@ object Downloads {
         return downloaded
     }
 
+    private fun chunkLength(index: Int, chunkSize: Long, total: Long): Long {
+        val start = index * chunkSize
+        return min(chunkSize, total - start).coerceAtLeast(0L)
+    }
+
+    private suspend fun transferChunked(
+        url: String,
+        file: File,
+        total: Long,
+        onProgress: (Long) -> Unit,
+    ): Long {
+        val chunkSize = CHUNK_BYTES
+        val chunkCount = ((total + chunkSize - 1) / chunkSize).toInt()
+        val sidecar = File(file.path + ".chunks")
+        val done = java.util.Collections.synchronizedSet(HashSet<Int>())
+        // Bytes already on disk inside a half-finished chunk (Flow-style
+        // mid-block resume): a stopped chunk continues from these bytes
+        // instead of restarting the whole 2 MB block.
+        val partials = java.util.Collections.synchronizedMap(HashMap<Int, Long>())
+
+        // Resume only from a partial file of exactly the right size whose
+        // sidecar matches this chunking; anything else starts clean.
+        val resumable = file.exists() && file.length() == total && sidecar.exists()
+        if (resumable) {
+            runCatching {
+                val parts = sidecar.readText().split(',')
+                if (parts.firstOrNull()?.toLongOrNull() == chunkSize) {
+                    parts.drop(1).forEach { entry ->
+                        val idx = entry.substringBefore(':').toIntOrNull() ?: return@forEach
+                        if (idx !in 0 until chunkCount) return@forEach
+                        val bytes = entry.substringAfter(':', "").toLongOrNull()
+                        if (bytes != null && bytes > 0 && bytes < chunkLength(idx, chunkSize, total)) {
+                            partials[idx] = bytes
+                        } else {
+                            done.add(idx)
+                        }
+                    }
+                }
+            }
+        }
+        if (!resumable) {
+            RandomAccessFile(file, "rw").use { it.setLength(total) }
+            sidecar.delete()
+            done.clear()
+            partials.clear()
+        }
+
+        val alreadyDone = synchronized(done) { done.sumOf { chunkLength(it, chunkSize, total) } } +
+            synchronized(partials) { partials.values.sum() }
+        if (alreadyDone > 0) onProgress(alreadyDone)
+        val counter = AtomicLong(alreadyDone)
+
+        fun persistChunks() {
+            val entries = synchronized(done) {
+                val list = ArrayList<String>()
+                done.sorted().forEach { list.add(it.toString()) }
+                synchronized(partials) {
+                    partials.entries.sortedBy { it.key }.forEach { (i, b) -> if (i !in done) list.add("$i:$b") }
+                }
+                list
+            }
+            runCatching {
+                sidecar.writeText(chunkSize.toString() + "," + entries.joinToString(","))
+            }
+        }
+
+        val pending = (0 until chunkCount).filter { it !in done }
+        coroutineScope {
+            // All chunks in flight at once (bounded by the download
+            // dispatcher's per-host limit) — batching them in groups meant
+            // one throttled lane held up every lane behind it.
+            pending.map { index ->
+                async {
+                    val startBytes = synchronized(partials) { partials[index] } ?: 0L
+                    downloadChunk(url, file, index, chunkSize, total, initialBytes = startBytes,
+                        onPartial = { b ->
+                            synchronized(partials) { partials[index] = b }
+                            persistChunks()
+                        },
+                    ) { n ->
+                        counter.addAndGet(n)
+                        onProgress(n)
+                    }
+                    synchronized(done) { done.add(index) }
+                    synchronized(partials) { partials.remove(index) }
+                    persistChunks()
+                }
+            }.awaitAll()
+        }
+
+        val got = counter.get()
+        if (got != total) throw IOException("Incomplete download: received $got of $total bytes")
+        // The sidecar stays: it is the record that this file is complete, so
+        // a retry of a sibling stream (e.g. audio after video) doesn't
+        // download this one again. deleteWork() removes it with the part.
+        return got
+    }
+
+    private suspend fun downloadChunk(
+        url: String,
+        file: File,
+        index: Int,
+        chunkSize: Long,
+        total: Long,
+        initialBytes: Long = 0L,
+        onPartial: (Long) -> Unit = {},
+        onBytes: (Long) -> Unit,
+    ) {
+        val start = index * chunkSize
+        val length = chunkLength(index, chunkSize, total)
+        var fetched = initialBytes.coerceIn(0L, length)
+        var attempts = 0
+        var lastPartialReport = fetched
+        val buffer = ByteArray(128 * 1024)
+        while (fetched < length) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", Net.USER_AGENT)
+                    .header("Referer", "https://www.youtube.com/")
+                    .header("Range", "bytes=${start + fetched}-${start + length - 1}")
+                    .build()
+                downloadClient.newCall(request).execute().use { response ->
+                    if (response.code != 206) throw HttpStatusException(response.code)
+                    val body = response.body ?: throw IOException("Empty response body")
+                    val source = body.source()
+                    RandomAccessFile(file, "rw").use { raf ->
+                        raf.seek(start + fetched)
+                        while (fetched < length) {
+                            val want = min(buffer.size.toLong(), length - fetched).toInt()
+                            val read = source.read(buffer, 0, want)
+                            if (read <= 0) break
+                            raf.write(buffer, 0, read)
+                            fetched += read
+                            onBytes(read.toLong())
+                            // Record mid-block progress every ~512 KB so a
+                            // stopped download resumes inside the block.
+                            if (fetched - lastPartialReport >= 512L * 1024) {
+                                lastPartialReport = fetched
+                                onPartial(fetched)
+                            }
+                        }
+                    }
+                }
+                if (fetched < length) throw IOException("Chunk ended early")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                attempts++
+                if (attempts >= 5) throw IOException("Download failed at ${start + fetched} of $total bytes: ${t.message}", t)
+                kotlinx.coroutines.delay(600L * attempts)
+            }
+        }
+    }
+
+    private const val CHUNK_BYTES = 2L * 1024 * 1024
+    private const val PARALLEL_CHUNKS = 8
+
     private fun withRange(url: String, start: Long, end: Long): String {
         val parsed = url.toHttpUrlOrNull() ?: return url
         return parsed.newBuilder()
@@ -672,6 +896,187 @@ object Downloads {
     }
 
 
+
+    /** One compressed video sample held in the muxer's reorder window. */
+    private class MuxSample(val data: ByteArray, val pts: Long, val flags: Int)
+
+    /**
+     * Combine on the fast path: stage both parts and the output in the app's
+     * private cache (native filesystem) and only stream the finished file to
+     * the download folder once. Sample-by-sample extractor/muxer access
+     * directly against the shared Downloads folder goes through the slow
+     * FUSE layer and could take an hour for a few hundred MB; sequential
+     * copies and internal-storage muxing finish in seconds-to-minutes.
+     * Falls back to a direct mux if staging fails (e.g. low internal space).
+     */
+    private fun muxFast(video: File, audio: File, out: File, container: String) {
+        val cache = appContext?.cacheDir
+        if (cache == null) {
+            mux(video, audio, out, container)
+            return
+        }
+        val tmpV = File(cache, "mux_in_v_${video.name}")
+        val tmpA = File(cache, "mux_in_a_${audio.name}")
+        val tmpOut = File(cache, "mux_out_${out.name}")
+        try {
+            copyFast(video, tmpV)
+            copyFast(audio, tmpA)
+            // MP4 downloads merge with Media3's Mp4Muxer (the Flow app's
+            // approach): one sequential pass, samples interleaved in true
+            // timestamp order, moov at the front (faststart) so the file
+            // plays instantly. The platform muxer below stays as fallback.
+            if (container == "mp4") {
+                remuxMp4Flow(tmpV, tmpA, tmpOut)
+            } else {
+                mux(tmpV, tmpA, tmpOut, container)
+            }
+            copyFast(tmpOut, out)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            out.delete()
+            mux(video, audio, out, container)
+        } finally {
+            tmpV.delete()
+            tmpA.delete()
+            tmpOut.delete()
+        }
+    }
+
+    private fun copyFast(from: File, to: File) {
+        from.inputStream().buffered(1024 * 1024).use { input ->
+            to.outputStream().buffered(1024 * 1024).use { output ->
+                input.copyTo(output, 1024 * 1024)
+            }
+        }
+    }
+
+    /**
+     * Flow-style remux: Media3 Mp4Muxer over two MediaExtractor inputs.
+     * Samples are written interleaved in presentation-timestamp order (the
+     * smallest sampleTime across both inputs goes next — no timestamp
+     * rewriting), and streamable output puts the moov index at the front of
+     * the file so the result starts playing instantly anywhere. Accepts
+     * H.264/HEVC/VP9/AV1 video and AAC audio only; anything else throws and
+     * the caller falls back to the platform muxer.
+     */
+    @OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun remuxMp4Flow(video: File, audio: File, out: File) {
+        val supportedVideo = setOf(
+            androidx.media3.common.MimeTypes.VIDEO_H264,
+            androidx.media3.common.MimeTypes.VIDEO_H265,
+            androidx.media3.common.MimeTypes.VIDEO_VP9,
+            androidx.media3.common.MimeTypes.VIDEO_AV1,
+        )
+
+        class Input(val extractor: MediaExtractor, val format: android.media.MediaFormat, val isVideo: Boolean) {
+            var muxerTrack = -1
+            var done = false
+        }
+
+        fun open(file: File, isVideo: Boolean): Input {
+            if (!file.isFile || file.length() == 0L) throw IOException("Missing download part: ${file.name}")
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(file.path)
+                val prefix = if (isVideo) "video/" else "audio/"
+                val index = (0 until extractor.trackCount).firstOrNull {
+                    extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith(prefix) == true
+                } ?: throw IOException("No $prefix track in ${file.name}")
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                if (isVideo && mime !in supportedVideo) throw IOException("Video codec $mime cannot go into MP4")
+                if (!isVideo && mime != androidx.media3.common.MimeTypes.AUDIO_AAC) {
+                    throw IOException("Audio codec $mime is not AAC")
+                }
+                extractor.selectTrack(index)
+                extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                return Input(extractor, format, isVideo)
+            } catch (t: Throwable) {
+                extractor.release()
+                throw t
+            }
+        }
+
+        val inputs = mutableListOf<Input>()
+        var completed = false
+        try {
+            inputs += open(video, isVideo = true)
+            inputs += open(audio, isVideo = false)
+            out.parentFile?.mkdirs()
+            java.io.FileOutputStream(out).use { stream ->
+                val muxer = androidx.media3.muxer.Mp4Muxer
+                    .Builder(androidx.media3.muxer.SeekableMuxerOutput.of(stream))
+                    .setAttemptStreamableOutputEnabled(true)
+                    .build()
+                var closed = false
+                try {
+                    inputs.forEach { input ->
+                        input.muxerTrack = muxer.addTrack(
+                            androidx.media3.common.util.MediaFormatUtil.createFormatFromMediaFormat(input.format),
+                        )
+                    }
+                    var buffer = java.nio.ByteBuffer.allocateDirect(1 shl 20)
+                    var samples = 0L
+                    while (true) {
+                        var next: Input? = null
+                        var timeUs = Long.MAX_VALUE
+                        for (input in inputs) {
+                            if (input.done) continue
+                            val sampleTimeUs = input.extractor.sampleTime
+                            if (sampleTimeUs == -1L) {
+                                input.done = true
+                            } else if (next == null || sampleTimeUs < timeUs) {
+                                next = input
+                                timeUs = sampleTimeUs
+                            }
+                        }
+                        if (next == null) break
+                        val extractor = next.extractor
+                        // getSampleSize() is API 28+; older devices fall back
+                        // to the format's declared max input size.
+                        val sampleSize: Long = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            extractor.sampleSize
+                        } else {
+                            runCatching { next.format.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE) }
+                                .getOrDefault(8 * 1024 * 1024).toLong()
+                        }
+                        if (sampleSize > buffer.capacity()) {
+                            val grown = (sampleSize + sampleSize / 4).toInt()
+                            buffer = java.nio.ByteBuffer.allocateDirect(grown)
+                        }
+                        buffer.clear()
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) {
+                            next.done = true
+                            continue
+                        }
+                        buffer.position(0).limit(size)
+                        val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                            androidx.media3.common.C.BUFFER_FLAG_KEY_FRAME
+                        } else {
+                            0
+                        }
+                        muxer.writeSampleData(
+                            next.muxerTrack,
+                            buffer,
+                            androidx.media3.muxer.BufferInfo(timeUs, size, flags),
+                        )
+                        samples++
+                        extractor.advance()
+                    }
+                    if (samples == 0L) throw IOException("No samples to write")
+                    muxer.close()
+                    closed = true
+                } finally {
+                    if (!closed) runCatching { muxer.close() }
+                }
+            }
+            completed = true
+        } finally {
+            inputs.forEach { runCatching { it.extractor.release() } }
+            if (!completed) out.delete()
+        }
+    }
 
     private fun mux(video: File, audio: File, out: File, container: String) {
         if (container == "webm" && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -702,28 +1107,55 @@ object Downloads {
             val vBuffer = ByteBuffer.allocateDirect(4 * 1024 * 1024)
             val aBuffer = ByteBuffer.allocateDirect(4 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
-            var vSize = videoEx.readSampleData(vBuffer, 0)
+
+            // Video samples arrive in DECODE order. With B-frames their
+            // presentation timestamps are not monotonic, and the old code
+            // forced them monotonic (+1µs steps) — that wrecked the frame
+            // timing, so downloads played back juddering like ~10 fps even
+            // though the bytes were the original quality. Instead, hold a
+            // small reorder window and emit video samples in true timestamp
+            // order; the muxed file then keeps the original timing exactly.
+            val reorder = java.util.PriorityQueue<MuxSample>(compareBy { it.pts })
+            var videoEof = false
+            fun fillVideo() {
+                while (!videoEof && reorder.size <= 24) {
+                    val size = videoEx.readSampleData(vBuffer, 0)
+                    if (size < 0) {
+                        videoEof = true
+                        break
+                    }
+                    val data = ByteArray(size)
+                    val dup = vBuffer.duplicate()
+                    dup.position(0)
+                    dup.limit(size)
+                    dup.get(data)
+                    reorder.add(MuxSample(data, videoEx.sampleTime, videoEx.sampleFlags))
+                    videoEx.advance()
+                }
+            }
+            fillVideo()
             var aSize = audioEx.readSampleData(aBuffer, 0)
             val base = when {
-                vSize >= 0 && aSize >= 0 -> min(videoEx.sampleTime, audioEx.sampleTime)
-                vSize >= 0 -> videoEx.sampleTime
+                reorder.isNotEmpty() && aSize >= 0 -> min(reorder.peek()!!.pts, audioEx.sampleTime)
+                reorder.isNotEmpty() -> reorder.peek()!!.pts
                 aSize >= 0 -> audioEx.sampleTime
                 else -> 0L
             }
 
-            var lastVTime = -1L
             var lastATime = -1L
-            while (vSize >= 0 || aSize >= 0) {
+            var vCur: MuxSample? = reorder.poll()
+            while (vCur != null || aSize >= 0) {
                 if (Thread.interrupted()) throw CancellationException("Muxing cancelled")
-                val vTime = if (vSize >= 0) videoEx.sampleTime else Long.MAX_VALUE
+                val vTime = vCur?.pts ?: Long.MAX_VALUE
                 val aTime = if (aSize >= 0) audioEx.sampleTime else Long.MAX_VALUE
                 if (vTime <= aTime) {
-                    val pts = (vTime - base).coerceAtLeast(lastVTime + 1)
-                    lastVTime = pts
-                    info.set(0, vSize, pts, videoEx.sampleFlags)
+                    val s = vCur!!
+                    vBuffer.clear()
+                    vBuffer.put(s.data)
+                    info.set(0, s.data.size, (s.pts - base).coerceAtLeast(0L), s.flags)
                     m.writeSampleData(vOut, vBuffer, info)
-                    videoEx.advance()
-                    vSize = videoEx.readSampleData(vBuffer, 0)
+                    fillVideo()
+                    vCur = reorder.poll()
                 } else {
                     val pts = (aTime - base).coerceAtLeast(lastATime + 1)
                     lastATime = pts
@@ -774,6 +1206,8 @@ object Downloads {
     private fun deleteWork(task: DownloadTask) {
         workFile(task, "video").delete()
         workFile(task, "audio").delete()
+        File(workFile(task, "video").path + ".chunks").delete()
+        File(workFile(task, "audio").path + ".chunks").delete()
     }
 
     private fun persist() {
@@ -787,6 +1221,7 @@ object Downloads {
                         .put("title", task.title)
                         .put("channel", task.channel)
                         .put("thumb", task.thumbnail)
+                        .put("thumbFile", task.thumbFile ?: JSONObject.NULL)
                         .put("duration", task.durationSec)
                         .put("height", task.height)
                         .put("file", task.fileName)
@@ -830,6 +1265,8 @@ object Downloads {
                     total = json.optLong("total", -1L),
                     status = if (status == DownloadStatus.Complete) status else DownloadStatus.Paused,
                 )
+                task.thumbFile = json.optString("thumbFile")
+                    .takeIf { it.isNotBlank() && it != "null" && File(it).exists() }
                 if (status == DownloadStatus.Complete && !task.file.exists()) continue
                 if (tasks.any { it.fileName == name }) continue
                 tasks.add(task)
@@ -879,14 +1316,50 @@ object Downloads {
                 )
             }
         }.onFailure { Log.w(TAG, "could not scan downloads", it) }
+        backfillThumbnails()
     }
 
     fun clearFinished() {
         tasks.filter { it.status == DownloadStatus.Complete }.forEach { task ->
             tasks.remove(task)
             task.file.delete()
+            task.thumbFile?.let { File(it).delete() }
         }
         persist()
+    }
+
+    /**
+     * Save the video's thumbnail next to the download so the Downloads list
+     * shows artwork with no internet. Best-effort: any failure just leaves
+     * the remote URL as the artwork source.
+     */
+    private suspend fun fetchThumbnail(task: DownloadTask) {
+        val url = task.thumbnail?.takeIf { it.isNotBlank() } ?: return
+        if (task.thumbFile?.let { File(it).exists() } == true) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val thumbsDir = File(dir, "thumbs").apply { mkdirs() }
+                val out = File(thumbsDir, "${task.videoId}.jpg")
+                if (!out.exists() || out.length() == 0L) {
+                    val request = Request.Builder().url(url).header("User-Agent", Net.USER_AGENT).build()
+                    downloadClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return@withContext
+                        val body = response.body ?: return@withContext
+                        out.outputStream().buffered().use { sink -> body.byteStream().copyTo(sink) }
+                    }
+                }
+                if (out.exists() && out.length() > 0L) {
+                    task.thumbFile = out.absolutePath
+                    persist()
+                }
+            }
+        }
+    }
+
+    /** Backfill local thumbnails for downloads finished before they existed. */
+    private fun backfillThumbnails() {
+        tasks.filter { it.status == DownloadStatus.Complete && it.thumbFile == null }
+            .forEach { task -> scope.launch { fetchThumbnail(task) } }
     }
 
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")

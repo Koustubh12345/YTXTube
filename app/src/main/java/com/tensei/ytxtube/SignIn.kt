@@ -69,6 +69,14 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
     val scope = rememberCoroutineScope()
     var finishing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var finishingSlow by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(finishing) {
+        finishingSlow = false
+        if (finishing) {
+            kotlinx.coroutines.delay(15_000)
+            finishingSlow = true
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(c.surface).statusBarsPadding().navigationBarsPadding()) {
         Row(
@@ -150,15 +158,26 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             ) { jsEmail ->
                                 val cleanEmail = jsEmail?.replace("\"", "")?.trim()?.takeIf { it.contains("@") && it.length > 5 }
                                 scope.launch {
-                                    runCatching { Account.completeSignIn(header, cleanEmail) }
-                                        .onSuccess {
+                                    // Never sit on "Finishing sign-in…" forever (#41):
+                                    // the profile fetch used to hang this screen
+                                    // when YouTube was slow to answer.
+                                    val result = kotlinx.coroutines.withTimeoutOrNull(25_000) {
+                                        runCatching { Account.completeSignIn(header, cleanEmail) }
+                                    }
+                                    when {
+                                        result == null -> {
+                                            finishing = false
+                                            error = "Sign-in took too long. Check your connection and try again."
+                                        }
+                                        result.isSuccess -> {
                                             cookies.flush()
                                             onDone()
                                         }
-                                        .onFailure {
+                                        else -> {
                                             finishing = false
                                             error = "Signed in, but YouTube didn't answer. Check your connection and try again."
                                         }
+                                    }
                                 }
                             }
                         }
@@ -167,10 +186,12 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                             override fun onPageFinished(view: WebView, url: String) {
                                 checkSignIn(view, url)
                             }
-
-                            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                                checkSignIn(view, url)
-                            }
+                            // NOTE (#41): do NOT check from doUpdateVisitedHistory.
+                            // It fires on mid-login redirects (before 2-Step
+                            // Verification), when session cookies already exist —
+                            // triggering "finishing" there covered the WebView
+                            // with an overlay and made the challenge impossible
+                            // to complete, which looked like a permanent hang.
                         }
                         loadUrl(SIGN_IN_URL)
                     }
@@ -186,6 +207,12 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                         CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(36.dp))
                         Spacer(Modifier.height(16.dp))
                         Text("Finishing sign-in…", fontWeight = FontWeight.Bold)
+                        if (finishingSlow) {
+                            Spacer(Modifier.height(16.dp))
+                            Text("This is taking longer than usual.", color = c.onSurfaceVariant, fontSize = 13.sp)
+                            Spacer(Modifier.height(12.dp))
+                            PillButton("Cancel", onCancel)
+                        }
                     } else {
                         Text(error.orEmpty(), textAlign = TextAlign.Center, color = c.onSurfaceVariant)
                         Spacer(Modifier.height(16.dp))
@@ -273,6 +300,35 @@ fun AccountSheet(onSignIn: () -> Unit, onSignedOut: () -> Unit, onDismiss: () ->
                 Spacer(Modifier.height(12.dp))
                 Text(profile.name, fontFamily = RoundedHeavy, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
                 profile.handle?.let { Text(it, color = c.onSurfaceVariant, fontSize = 14.sp) }
+                // Switch between channels of this Google account (#36).
+                val scope = rememberCoroutineScope()
+                androidx.compose.runtime.LaunchedEffect(profile.name) {
+                    scope.launch { runCatching { Account.refreshIdentities() } }
+                }
+                if (Account.identities.size > 1) {
+                    Spacer(Modifier.height(18.dp))
+                    Text("Switch channel", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Account.identities.forEach { identity ->
+                        val active = Account.activePageId == identity.pageId || (Account.activePageId == null && identity.selected)
+                        Row(
+                            Modifier.fillMaxWidth().pressable {
+                                Account.switchIdentity(identity.pageId)
+                                onSignedOut()
+                                onDismiss()
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ChannelAvatar(identity.avatar, identity.name, size = 36)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(identity.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                identity.handle?.let { Text(it, color = c.onSurfaceVariant, fontSize = 12.sp, maxLines = 1) }
+                            }
+                            if (active) Text("Active", color = c.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(20.dp))
                 PillButton("Sign out", { Account.signOut(); onSignedOut(); onDismiss() }, Icons.AutoMirrored.Rounded.Logout)
             }

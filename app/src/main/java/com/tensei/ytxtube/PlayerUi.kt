@@ -1963,13 +1963,22 @@ private fun VideoDetailsBlock(
             }
         }
         if (descriptionOpen && details != null) {
-            Text(
-                details.description,
+            LinkifiedText(
+                text = details.description,
                 modifier = Modifier.padding(top = 10.dp),
                 color = c.onSurfaceVariant,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.Medium,
+                onSeek = { ms -> state.seekTo(ms) },
+                onOpenVideo = { videoId ->
+                    state.open(
+                        VideoItem(
+                            id = videoId, title = "", channel = "", channelUrl = null,
+                            thumbnail = null, avatar = null, durationSec = 0, views = -1, uploaded = null,
+                        )
+                    )
+                },
             )
         }
         Spacer(Modifier.height(16.dp))

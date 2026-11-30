@@ -138,6 +138,29 @@ import kotlin.math.absoluteValue
 
 
 @Stable
+/**
+ * The first Shorts page, warmed in the background shortly after the app
+ * opens (see the warm-up in MainActivity) so tapping the Shorts tab shows
+ * Shorts immediately instead of waiting on feed requests + extraction.
+ */
+object ShortsWarmCache {
+    @Volatile
+    var page: FeedPage? = null
+
+    @Volatile
+    var atMs: Long = 0L
+
+    fun freshPage(): FeedPage? {
+        val p = page ?: return null
+        return if (System.currentTimeMillis() - atMs < 3 * 60_000L) p else null
+    }
+
+    fun store(p: FeedPage) {
+        page = p
+        atMs = System.currentTimeMillis()
+    }
+}
+
 private class ShortsFeedState(
     private val scope: kotlinx.coroutines.CoroutineScope,
     private val seed: VideoItem? = null,
@@ -159,16 +182,40 @@ private class ShortsFeedState(
         if (loading || loaded) return
         loading = true
         error = null
+        // Instant start from the warmed first page when there is one; a
+        // fresh page is still fetched behind it and only appends new items,
+        // so the pager never jumps under the user.
+        val warm = if (seed == null) ShortsWarmCache.freshPage() else null
+        if (warm != null && warm.videos.isNotEmpty()) {
+            videos = merge(warm.videos)
+            seen += videos.map { it.id }
+            next = warm.next
+            loaded = true
+            StreamCache.prefetchAll(videos.take(8).map { it.id })
+        }
         scope.launch {
             runCatching { InnerTube.shorts(null, seen) }
                 .onSuccess { page ->
-                    videos = merge(page.videos)
-                    seen += videos.map { it.id }
-                    next = page.next
-                    loaded = true
-                    if (videos.isEmpty()) error = "No Shorts found for this account."
+                    if (warm != null) {
+                        val extra = page.videos.filter { it.id !in seen }
+                        if (extra.isNotEmpty()) {
+                            videos = videos + extra
+                            seen += extra.map { it.id }
+                        }
+                        if (!page.next.isNullOrBlank()) next = page.next
+                    } else {
+                        videos = merge(page.videos)
+                        seen += videos.map { it.id }
+                        next = page.next
+                        loaded = true
+                        if (videos.isEmpty()) error = "No Shorts found for this account."
+                        // Start resolving streams the moment the list lands,
+                        // not when the pager settles — extraction is the
+                        // slow part, and the first Shorts should be warm.
+                        StreamCache.prefetchAll(videos.take(8).map { it.id })
+                    }
                 }
-                .onFailure { error = YouTube.friendlyError(it) }
+                .onFailure { if (warm == null) error = YouTube.friendlyError(it) }
             loading = false
         }
     }
@@ -214,6 +261,7 @@ private class ShortsFeedState(
                     if (newItems.isNotEmpty()) {
                         videos = videos + newItems
                         seen += newItems.map { it.id }
+                        StreamCache.prefetchAll(newItems.take(8).map { it.id })
                     }
                     next = page.next ?: "anon_shorts:${(videos.size / 10) % 9}:start"
                 }
@@ -267,6 +315,10 @@ fun ShortsScreen(
 
     val pager = rememberPagerState(pageCount = { feed.videos.size })
     val page = if (feed.videos.isEmpty()) 0 else pager.settledPage.coerceIn(0, feed.videos.lastIndex)
+    // Where the pager is HEADING, known the moment the finger lifts. Flow
+    // keys all preloading on this instead of the settled page — waiting for
+    // the snap to finish started the next Short a snap late.
+    val targetPage = if (feed.videos.isEmpty()) 0 else pager.targetPage.coerceIn(0, feed.videos.lastIndex)
     val current = feed.videos.getOrNull(page)
 
     LaunchedEffect(page, feed.videos.size) {
@@ -330,6 +382,11 @@ fun ShortsScreen(
 
     var info by remember { mutableStateOf<StreamInfo?>(null) }
     var playError by remember { mutableStateOf<String?>(null) }
+    // The Short whose first frame has actually rendered (Flow-style poster
+    // handoff): the current page keeps its thumbnail over the surface until
+    // this matches, so a swipe never flashes a black screen while the
+    // preloaded source's first frame is still decoding.
+    var renderedId by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(true) }
     var buffering by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
@@ -383,6 +440,10 @@ fun ShortsScreen(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) playing = true
+            }
+
+            override fun onRenderedFirstFrame() {
+                renderedId = exo.currentMediaItem?.mediaId
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -461,6 +522,7 @@ fun ShortsScreen(
         exo.setMediaSource(source)
         exo.prepare()
         exo.play()
+        current?.let { WatchHistory.recordShort(it) }
         if (Account.signedIn) {
             runCatching { InnerTube.videoState(currentId) }.getOrNull()?.let { st ->
                 liked = st.like == LikeStatus.Like
@@ -472,12 +534,14 @@ fun ShortsScreen(
 
     // Resolve several Shorts ahead while this one plays and hand them to Media3's
     // preload manager. It buffers the first seconds of each source in rank order;
-    // a swipe then adopts that wrapped source instead of rebuilding it.
-    LaunchedEffect(feed.videos, page) {
-        val upcoming = feed.videos.drop(page + 1).take(5)
+    // a swipe then adopts that wrapped source instead of rebuilding it. Keyed on
+    // the pager's TARGET page so the incoming Short is already buffered when
+    // the snap lands, not started after it.
+    LaunchedEffect(feed.videos, targetPage) {
+        val upcoming = feed.videos.drop(targetPage + 1).take(6)
         val keep = upcoming.mapTo(HashSet()) { it.id }
-        feed.videos.getOrNull(page)?.let { keep.add(it.id) }
-        preload.setCurrentPlayingIndex(page)
+        feed.videos.getOrNull(targetPage)?.let { keep.add(it.id) }
+        preload.setCurrentPlayingIndex(targetPage)
         preload.keepOnly(keep)
         if (upcoming.isEmpty()) return@LaunchedEffect
 
@@ -488,7 +552,7 @@ fun ShortsScreen(
                 runCatching { StreamCache.getOrLoad(item.id) }.getOrNull()
             } ?: return@forEachIndexed
             val source = shortsSource(context, loaded, item.id) ?: return@forEachIndexed
-            preload.prepare(item.id, source, page + 1 + index)
+            preload.prepare(item.id, source, targetPage + 1 + index)
         }
     }
 
@@ -605,6 +669,16 @@ fun ShortsScreen(
 
 
                         ShortsVideo(exo, Modifier.fillMaxSize())
+                        // Poster until this Short's first frame renders —
+                        // the swipe feels instant instead of flashing black.
+                        if (renderedId != item.id) {
+                            AsyncImage(
+                                model = item.thumbnail ?: feedThumbnailUrl(item.id),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     } else {
                         AsyncImage(
                             model = item.thumbnail ?: feedThumbnailUrl(item.id),
@@ -746,6 +820,9 @@ fun ShortsScreen(
                                     scope.launch {
                                         val retryId = item.id
                                         val loaded = withContext(Dispatchers.IO) {
+                                            // Drop any stale/expired cached entry first,
+                                            // otherwise Retry just fails the same way (#52).
+                                            StreamCache.invalidate(retryId)
                                             runCatching { StreamCache.getOrLoad(retryId) }.getOrNull()
                                         }
                                         info = loaded

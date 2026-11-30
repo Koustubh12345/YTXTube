@@ -11,6 +11,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.contentColorFor
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
@@ -61,8 +63,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -73,6 +78,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -176,6 +183,7 @@ fun HomeScreen(
     onSearch: () -> Unit,
     onSignIn: () -> Unit,
     onAccount: () -> Unit,
+    onOpenShorts: (VideoItem) -> Unit = {},
     scrollToTop: Int = 0,
 ) {
     val signedIn = Account.signedIn
@@ -242,6 +250,8 @@ fun HomeScreen(
                 indicatorTop = top,
                 videos = filteredVideos,
                 filterScrollKey = activeFilter,
+                shortsShelf = if (activeFilter == HomeFilter.All) lib.home.shorts else emptyList(),
+                onOpenShort = onOpenShorts,
                 header = {
                     if (!signedIn) {
                         item(key = "anon_banner") {
@@ -323,13 +333,37 @@ fun SubscriptionsScreen(
     var activeSubFilter by remember { mutableStateOf(SubFilter.Videos) }
     var channelCommunityPosts by remember { mutableStateOf<List<CommunityPost>>(emptyList()) }
     var loadingCommunity by remember { mutableStateOf(false) }
+    var importNote by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    // Import a YouTube Takeout subscriptions.csv (#45) for use without sign-in.
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() }.getOrNull()
+                }
+                if (text == null) {
+                    importNote = "Couldn't read that file."
+                } else {
+                    val added = LocalSubscriptions.importCsv(text)
+                    importNote = if (LocalSubscriptions.channels.isEmpty()) "No channels found in that file. Pick the subscriptions.csv from a YouTube Takeout."
+                        else "Imported ${LocalSubscriptions.channels.size} channels ($added new)."
+                    lib.subscriptions.refresh()
+                }
+            }
+        }
+    }
+    val effectiveChannels = if (signedIn) lib.channels else LocalSubscriptions.channels
 
     LaunchedEffect(signedIn) {
         if (signedIn) {
             lib.subscriptions.ensureLoaded()
             if (lib.channels.isEmpty()) lib.loadChannels()
         } else {
+            LocalSubscriptions.load()
             selectedChannelId = null
+            if (LocalSubscriptions.channels.isNotEmpty()) lib.subscriptions.ensureLoaded()
         }
     }
     LaunchedEffect(scrollToTop) { selectedChannelId = null }
@@ -337,8 +371,8 @@ fun SubscriptionsScreen(
         activeSubFilter = SubFilter.Videos
         channelCommunityPosts = emptyList()
     }
-    val selectedChannel = remember(selectedChannelId, lib.channels) {
-        selectedChannelId?.let { id -> lib.channels.find { it.id == id } }
+    val selectedChannel = remember(selectedChannelId, effectiveChannels) {
+        selectedChannelId?.let { id -> effectiveChannels.find { it.id == id } }
     }
     LaunchedEffect(activeSubFilter, selectedChannelId) {
         if (activeSubFilter == SubFilter.Community && selectedChannel != null && channelCommunityPosts.isEmpty()) {
@@ -361,13 +395,13 @@ fun SubscriptionsScreen(
     }
 
     CollapsingHeaderLayout(
-        resetKey = scrollToTop to listOf(lib.subscriptions.generation, selectedChannelId, lib.channels.size, activeSubFilter),
+        resetKey = scrollToTop to listOf(lib.subscriptions.generation, selectedChannelId, effectiveChannels.size, activeSubFilter),
         header = {
             Column(Modifier.fillMaxWidth()) {
                 ScreenHeader(title = I18n.t("subscriptions", "Subscriptions")) { HeaderActions(onSearch, onAccount) }
-                if (signedIn && lib.channels.isNotEmpty()) {
+                if (effectiveChannels.isNotEmpty()) {
                     SubscriptionsChannelStrip(
-                        channels = lib.channels,
+                        channels = effectiveChannels,
                         selectedId = selectedChannelId,
                         onSelect = { id -> selectedChannelId = id },
                         onAll = onOpenAllSubscriptions,
@@ -445,14 +479,30 @@ fun SubscriptionsScreen(
                         filterScrollKey = selectedChannelId to activeSubFilter,
                     )
                 }
+            } else if (LocalSubscriptions.channels.isNotEmpty()) {
+                FeedList(
+                    lib.subscriptions,
+                    contentPadding.withTop(top),
+                    onOpen,
+                    scrollToTop = scrollToTop,
+                    indicatorTop = top,
+                    videos = filteredVideos,
+                    filterScrollKey = selectedChannelId to activeSubFilter,
+                )
             } else {
                 LazyColumn(contentPadding = contentPadding.withTop(top)) {
                     item {
                         EmptyState(
                             icon = Icons.Rounded.Subscriptions,
                             title = "Your subscriptions",
-                            body = "Sign in with Google to see new videos from the channels you follow.",
-                            action = { PillButton("Sign in with Google", onSignIn) },
+                            body = (importNote ?: "Sign in with Google to see new videos from the channels you follow — or import your subscriptions from a YouTube Takeout CSV and use them without signing in."),
+                            action = {
+                                androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    PillButton("Import subscriptions CSV", onClick = { importLauncher.launch(arrayOf("text/*", "text/csv", "application/octet-stream")) })
+                                    Spacer(Modifier.height(10.dp))
+                                    PillButton("Sign in with Google", onSignIn)
+                                }
+                            },
                         )
                     }
                 }
@@ -589,9 +639,12 @@ fun LibraryScreen(
     onSignIn: () -> Unit,
     onAccount: () -> Unit,
     scrollToTop: Int = 0,
+    onOpenShorts: (VideoItem) -> Unit = {},
 ) {
     val signedIn = Account.signedIn
     LaunchedEffect(signedIn) {
+        WatchHistory.load()
+        LocalPlaylists.load()
         if (signedIn) {
             lib.history.ensureLoaded()
             if (lib.playlists.isEmpty()) lib.loadPlaylists()
@@ -610,6 +663,28 @@ fun LibraryScreen(
         ) {
         LazyColumn(state = rememberScrollToTop(scrollToTop), contentPadding = contentPadding.withTop(top)) {
             if (!signedIn) {
+                // Local on-device history (#54): videos played while signed out
+                // are recorded by WatchHistory and shown here.
+                if (WatchHistory.videos.isNotEmpty()) {
+                    item(key = "localHistoryTitle") { SectionTitle(I18n.t("history", "History")) }
+                    item(key = "localHistory") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(WatchHistory.videos.take(20), key = { "lh-" + it.id }) { video -> HistoryCard(video) { onOpen(video) } }
+                        }
+                    }
+                }
+                if (LocalPlaylists.refs().isNotEmpty()) {
+                    item(key = "localPlaylistsTitle") { SectionTitle("Playlists") }
+                    items(LocalPlaylists.refs().chunked(2), key = { row -> row.joinToString { it.id } }) { row ->
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { pl -> PlaylistTile(pl, Modifier.weight(1f)) { onOpenPlaylist(pl) } }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
                 item {
                     EmptyState(
                         icon = Icons.Rounded.VideoLibrary,
@@ -620,15 +695,36 @@ fun LibraryScreen(
                 }
                 return@LazyColumn
             }
+            // History comes from the YouTube account feed (FEhistory),
+            // videos and Shorts together as YouTube shows them, and it is
+            // NOT capped: the row pages in older history via the feed's
+            // continuation as it nears the end, so old entries show too.
+            // On-device plays merge in front (instant, always current).
+            val mergedHistory = (WatchHistory.videos + lib.history.videos).distinctBy { it.id }
             item(key = "historyTitle") { SectionTitle(I18n.t("history", "History")) }
             item(key = "history") {
-                val history = lib.history.videos
                 when {
-                    history.isNotEmpty() -> LazyRow(
+                    mergedHistory.isNotEmpty() -> LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(history.take(20), key = { "h-" + it.id }) { video -> HistoryCard(video) { onOpen(video) } }
+                        items(mergedHistory, key = { "h-" + it.id }) { video ->
+                            if (video.looksShort()) {
+                                SavedShortCard(video) { onOpenShorts(video) }
+                            } else {
+                                HistoryCard(video) { onOpen(video) }
+                            }
+                        }
+                        if (lib.history.hasMore) {
+                            item(key = "historyMore") {
+                                LaunchedEffect(mergedHistory.size) {
+                                    lib.history.loadMore()
+                                }
+                                Box(Modifier.size(72.dp), Alignment.Center) {
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp, modifier = Modifier.size(28.dp))
+                                }
+                            }
+                        }
                     }
                     lib.history.loading -> Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp, modifier = Modifier.size(28.dp))
@@ -691,18 +787,51 @@ fun LibraryScreen(
             }
 
             item(key = "playlistsTitle") { SectionTitle("Playlists") }
+            // Playlists sit right under History so the cards are always
+            // visible without scrolling past Subscriptions. The old pinned
+            // "YTX Music Downloads" entry stays gone; local on-device
+            // playlists join the account ones, deduped by id.
             val pinned = listOf(
                 PlaylistRef("WL", "Watch later", null, null),
-                PlaylistRef("MDL", "YTX Music Downloads", null, null),
                 PlaylistRef("LL", "Liked videos", null, null),
-            )
-            items((pinned + lib.playlists).chunked(2), key = { row -> row.joinToString { it.id } }) { row ->
+            ) + LocalPlaylists.refs()
+            items((pinned + lib.playlists).distinctBy { it.id }.chunked(2), key = { row -> "pl-" + row.joinToString { it.id } }) { row ->
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { pl -> PlaylistTile(pl, Modifier.weight(1f)) { onOpenPlaylist(pl) } }
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
+
         }
+        }
+    }
+}
+
+@Composable
+private fun SavedShortCard(video: VideoItem, onClick: () -> Unit) {
+    Column(Modifier.width(108.dp).pressable(pressedScale = 0.97f, onClick = onClick)) {
+        Thumbnail(
+            video.thumbnail,
+            Modifier.fillMaxWidth().aspectRatio(9f / 16f),
+            radius = 12,
+            videoId = video.id,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            video.title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 15.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (video.views >= 0) {
+            Text(
+                "${formatCount(video.views)} views",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -897,6 +1026,10 @@ fun SearchScreen(
     val focus = LocalFocusManager.current
     val view = LocalView.current
     val searchFocus = remember { FocusRequester() }
+    // TV: after a search is submitted, D-pad focus must land somewhere —
+    // it used to be cleared, leaving the remote dead on the results page.
+    val resultsFocus = remember { FocusRequester() }
+    var fieldFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -906,6 +1039,13 @@ fun SearchScreen(
             delay(80)
             runCatching { searchFocus.requestFocus() }
             keyboard?.show()
+            // TV IMEs can attach slowly; without a second nudge the remote
+            // keyboard sometimes never appears even though the field is up.
+            if (TvMode.isTv) {
+                delay(350)
+                runCatching { searchFocus.requestFocus() }
+                keyboard?.show()
+            }
         }
     }
     LaunchedEffect(Unit) { showSearchKeyboard() }
@@ -920,6 +1060,17 @@ fun SearchScreen(
                 ?.hideSoftInputFromWindow(view.windowToken, 0)
         }, 120)
         state.submit()
+        if (TvMode.isTv) {
+            // Hand the remote to the results/suggestions so videos can be
+            // selected right after searching; Up from the first row returns
+            // to the search field to re-edit the query.
+            scope.launch {
+                delay(150)
+                runCatching { resultsFocus.requestFocus() }
+                delay(650)
+                runCatching { resultsFocus.requestFocus() }
+            }
+        }
     }
     Box(Modifier.fillMaxSize().background(c.surface).overlayTouchBlock()) {
 
@@ -958,7 +1109,18 @@ fun SearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(searchFocus)
+                                .onFocusChanged { fieldFocused = it.isFocused }
                                 .onPreviewKeyEvent { e ->
+                                    // TV: Down leaves the field for the
+                                    // suggestions/results (the remote had no
+                                    // way out of the text field before).
+                                    if (TvMode.isTv && e.type == KeyEventType.KeyDown) {
+                                        when (e.key) {
+                                            Key.DirectionDown -> { focus.moveFocus(FocusDirection.Down); return@onPreviewKeyEvent true }
+                                            Key.DirectionUp -> { focus.moveFocus(FocusDirection.Up); return@onPreviewKeyEvent true }
+                                            else -> Unit
+                                        }
+                                    }
                                     if (e.key == Key.Enter || e.key == Key.NumPadEnter) {
                                         if (e.type == KeyEventType.KeyDown) submit()
                                         true
@@ -981,7 +1143,12 @@ fun SearchScreen(
     ) { top ->
         val draft = state.query.isNotBlank() &&
             (state.submitted.isEmpty() || state.query.trim() != state.submitted.trim())
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .focusRequester(resultsFocus)
+                .focusGroup(),
+        ) {
         Box(Modifier.padding(top = if (!draft && state.results.isNotEmpty() && state.error == null) 0.dp else top)) {
         when {
             draft -> {

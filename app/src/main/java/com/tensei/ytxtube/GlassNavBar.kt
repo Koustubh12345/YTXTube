@@ -24,10 +24,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +42,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -149,6 +155,7 @@ fun LiquidBottomTabs(
     tabsCount: Int,
     modifier: Modifier = Modifier,
     isDarkSurface: Boolean = false,
+    focusRequester: androidx.compose.ui.focus.FocusRequester? = null,
     content: @Composable RowScope.() -> Unit
 ) {
     val isLightTheme = !isDarkSurface && !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
@@ -192,6 +199,12 @@ fun LiquidBottomTabs(
         var currentIndex by remember(selectedTabIndex) {
             mutableIntStateOf(selectedTabIndex())
         }
+        // Tap tracking for the drag gesture layer: a press that barely moves
+        // is a tap, and its landing position decides the tab. This makes tab
+        // taps work on the first touch even when the per-tab clickables lose
+        // their press to the bar's drag/highlight gesture detectors.
+        var tapDownX by remember { mutableFloatStateOf(0f) }
+        var dragTravel by remember { mutableFloatStateOf(0f) }
         val dampedDragAnimation = remember(animationScope) {
             DampedDragAnimation(
                 animationScope = animationScope,
@@ -200,14 +213,31 @@ fun LiquidBottomTabs(
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
                 pressedScale = 78f / 56f,
-                onDragStarted = {
+                onDragStarted = { down ->
+                    tapDownX = down.x
+                    dragTravel = 0f
                     view.navHaptic(18L, 170)
                 },
                 onDragStopped = {
-                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                     view.navHaptic(20L, 190)
-                    currentIndex = targetIndex
-                    animateToValue(targetIndex.toFloat())
+                    if (dragTravel < tabWidth * 0.2f) {
+                        // A tap, not a drag: select whatever tab was touched,
+                        // by position, on the first tap.
+                        val inset = with(density) { 4f.dp.toPx() }
+                        val raw = ((tapDownX - inset) / tabWidth).toInt()
+                        val tappedIndex = (if (isLtr) raw else tabsCount - 1 - raw)
+                            .fastCoerceIn(0, tabsCount - 1)
+                        if (tappedIndex != currentIndex) {
+                            currentIndex = tappedIndex
+                        } else {
+                            onTabSelected(tappedIndex)
+                        }
+                        animateToValue(tappedIndex.toFloat())
+                    } else {
+                        val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                        currentIndex = targetIndex
+                        animateToValue(targetIndex.toFloat())
+                    }
                     animationScope.launch {
                         offsetAnimation.animateTo(
                             0f,
@@ -216,6 +246,7 @@ fun LiquidBottomTabs(
                     }
                 },
                 onDrag = { _, dragAmount ->
+                    dragTravel += abs(dragAmount.x)
                     val before = targetValue.fastRoundToInt()
                     updateValue(
                         (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
@@ -386,6 +417,18 @@ fun LiquidBottomTabs(
                     }
                     .then(interactiveHighlight.gestureModifier)
                     .then(dampedDragAnimation.modifier)
+                    // TV: the tab row is a focus group so an external
+                    // FocusRequester can land D-pad focus on the first tab;
+                    // from there spatial navigation reaches the whole app.
+                    .then(
+                        if (focusRequester != null) {
+                            Modifier
+                                .focusRequester(focusRequester)
+                                .focusGroup()
+                        } else {
+                            Modifier
+                        }
+                    )
                     .height(64f.dp)
                     .fillMaxWidth()
                     .padding(4f.dp),
@@ -397,6 +440,68 @@ fun LiquidBottomTabs(
 }
 
 
+/**
+ * YouTube-TV-style navigation rail for Android TV: a vertical tab bar on
+ * the RIGHT edge of the screen (phones keep the liquid bottom bar). The
+ * container is a focus group so the app can hand it D-pad focus on tab
+ * changes; from a tab, Left moves into the content and Right returns.
+ */
+@Composable
+fun TvSideRail(
+    tabs: List<Tab>,
+    selected: Tab,
+    focusRequester: androidx.compose.ui.focus.FocusRequester?,
+    onSelect: (Tab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier
+            .then(
+                if (focusRequester != null) {
+                    Modifier
+                        .focusRequester(focusRequester)
+                        .focusGroup()
+                } else {
+                    Modifier
+                },
+            )
+            .clip(RoundedCornerShape(28.dp))
+            .background(c.surfaceContainerHigh.copy(alpha = 0.94f))
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        tabs.forEach { t ->
+            val isSel = t == selected
+            Column(
+                modifier = Modifier
+                    .width(64.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(if (isSel) c.primary.copy(alpha = 0.16f) else Color.Transparent)
+                    .pressable(pressedScale = 0.94f) { onSelect(t) }
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    if (isSel) t.selectedIcon else t.icon,
+                    contentDescription = t.label,
+                    tint = if (isSel) c.primary else c.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    t.label,
+                    fontSize = 10.sp,
+                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isSel) c.primary else c.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun LiquidBottomBar(
     selectedTabIndex: () -> Int,
@@ -405,6 +510,7 @@ fun LiquidBottomBar(
     modifier: Modifier = Modifier,
     tabsCount: Int = Tab.entries.size,
     isDarkSurface: Boolean = false,
+    focusRequester: androidx.compose.ui.focus.FocusRequester? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     LiquidBottomTabs(
@@ -414,6 +520,7 @@ fun LiquidBottomBar(
         tabsCount = tabsCount,
         modifier = modifier,
         isDarkSurface = isDarkSurface,
+        focusRequester = focusRequester,
         content = content
     )
 }

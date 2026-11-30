@@ -59,3 +59,22 @@ object MiniPlayerSettings {
         prefs?.edit()?.putBoolean(KEY_USE_LIQUID, on)?.apply()
     }
 }
+
+/** #40: whether Shorts are suggested at all (Shorts tab in the bottom bar). */
+object ShortsSuggestionSettings {
+    private const val KEY_ENABLED = "shorts_suggestions"
+    private var prefs: SharedPreferences? = null
+
+    var enabled by mutableStateOf(true)
+        private set
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        enabled = prefs?.getBoolean(KEY_ENABLED, true) ?: true
+    }
+
+    fun set(on: Boolean) {
+        enabled = on
+        prefs?.edit()?.putBoolean(KEY_ENABLED, on)?.apply()
+    }
+}

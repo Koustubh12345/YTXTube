@@ -36,6 +36,7 @@ object CommentPosting {
     fun forget(videoId: String) { cache.remove(videoId) }
 
     suspend fun comment(videoId: String, text: String) = withContext(Dispatchers.IO) {
+        Account.refreshConfigIfStale()
         val params = lock.withLock {
             val vp = cache.getOrPut(videoId) { VideoParams() }
             if (!vp.started) loadFirstPage(videoId, vp)

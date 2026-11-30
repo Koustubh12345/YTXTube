@@ -1329,6 +1329,15 @@ private fun GeneralModificationContent(context: Context) {
 
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
 
+        SettingsSwitchRow(
+            title = I18n.t("shorts_suggestions", "Shorts suggestions"),
+            subtitle = I18n.t("shorts_suggestions_sub", "Show the Shorts tab and suggest short videos"),
+            checked = ShortsSuggestionSettings.enabled,
+            onCheckedChange = { ShortsSuggestionSettings.set(it) },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
         Spacer(Modifier.height(8.dp))
         Text(
             text = I18n.t("sponsorblock", "SponsorBlock"),
@@ -1411,6 +1420,15 @@ private fun GeneralModificationContent(context: Context) {
             title = I18n.t("shorts_quality", "Shorts Quality"),
             subtitle = QualityPreference.shortsQualityDisplay,
             onClick = { showShortsQualityDialog = true },
+        )
+
+        HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f))
+
+        SettingsSwitchRow(
+            title = I18n.t("hdr_playback", "HDR playback"),
+            subtitle = I18n.t("hdr_playback_sub", "Play HDR when available. Turn off if HDR makes the screen too bright or drains battery."),
+            checked = QualityPreference.hdrEnabled,
+            onCheckedChange = { QualityPreference.applyHdrEnabled(it) },
         )
 
         HorizontalDivider(color = c.onSurface.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))

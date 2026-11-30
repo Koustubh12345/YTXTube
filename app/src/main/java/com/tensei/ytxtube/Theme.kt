@@ -573,6 +573,23 @@ private fun SystemBars(dark: Boolean, windowBg: Color) {
     val view = LocalView.current
     if (view.isInEditMode) return
     val activity = view.context as? ComponentActivity
+    // The platform can reset the icon appearance when bars are hidden and
+    // re-shown (fullscreen landscape video, PiP, dialogs) without any
+    // recomposition to correct it — the icons then stay the wrong colour
+    // (dark on dark in dark mode). Re-assert the theme's appearance every
+    // time the window regains focus so it can never stick wrong.
+    DisposableEffect(view, dark) {
+        val window = activity?.window ?: (view.context as? Activity)?.window
+        val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+            }
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+        onDispose { view.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
+    }
     SideEffect {
         val window = activity?.window ?: (view.context as? Activity)?.window ?: return@SideEffect
         val controller = WindowCompat.getInsetsController(window, view)

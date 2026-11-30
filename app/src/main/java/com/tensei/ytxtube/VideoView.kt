@@ -58,6 +58,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeMute
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -72,6 +73,8 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
@@ -122,6 +125,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -157,6 +163,7 @@ import kotlin.math.sin
 
 
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun VideoContent(
     state: PlayerState,
@@ -250,8 +257,33 @@ fun VideoContent(
     LaunchedEffect(state.current?.id) {
         state.current?.id?.let { ScrubStoryboards.preload(it) }
     }
-    val tvKeys = Modifier.onPreviewKeyEvent { e ->
-        if (!TvMode.isTv || !interactive || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+    val keyFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(fullscreen, interactive) {
+        // Physical keyboards (#53) only deliver keys to a focused element;
+        // claim focus while the player is fullscreen.
+        if (fullscreen && interactive) runCatching { keyFocus.requestFocus() }
+    }
+    val tvKeys = Modifier
+        .focusRequester(keyFocus)
+        .focusable()
+        .onPreviewKeyEvent { e ->
+        if (!interactive || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        // Physical keyboard shortcuts (#53): Space play/pause, arrows seek,
+        // Escape exits fullscreen / minimises. Active whenever the player
+        // has focus, not only on TV.
+        if (!TvMode.isTv) {
+            when (e.key) {
+                Key.Spacebar, Key.K -> { state.togglePlay(); controlsVisible = true; touched(); return@onPreviewKeyEvent true }
+                Key.DirectionRight, Key.L -> { state.seekBy(10_000); controlsVisible = true; touched(); return@onPreviewKeyEvent true }
+                Key.DirectionLeft, Key.J -> { state.seekBy(-10_000); controlsVisible = true; touched(); return@onPreviewKeyEvent true }
+                Key.F -> { onToggleFullscreen(); return@onPreviewKeyEvent true }
+                Key.Escape -> {
+                    if (fullscreen) onToggleFullscreen() else onCollapse()
+                    return@onPreviewKeyEvent true
+                }
+                else -> return@onPreviewKeyEvent false
+            }
+        }
         when (e.key) {
             Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
                 state.togglePlay()
@@ -269,6 +301,10 @@ fun VideoContent(
                 state.seekBy(-10_000)
                 controlsVisible = true
                 touched()
+                true
+            }
+            Key.Escape -> {
+                if (fullscreen) onToggleFullscreen() else onCollapse()
                 true
             }
             else -> {
@@ -445,7 +481,7 @@ fun VideoContent(
                 Modifier
                     .fillMaxSize()
                     .layerBackdrop(videoBackdrop)
-                    .aspectFit(state.videoAspect, cover = state.zoomToFill)
+                    .aspectFit(state.videoAspect, mode = state.aspectMode)
                     .graphicsLayer {
                         val n = nudge.value
                         translationX = burstSide * 5.dp.toPx() * n
@@ -569,7 +605,7 @@ fun VideoContent(
                             touched()
                             onToggleFullscreen()
                         }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(14.dp))
                         Text(
                             state.current?.title.orEmpty(),
                             color = Color.White,
@@ -579,6 +615,14 @@ fun VideoContent(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        // A real Minimize in fullscreen (#50): collapses to
+                        // the mini player instead of just exiting fullscreen
+                        // (which, on fixed-landscape devices, instantly
+                        // re-engaged and looked like a dead button).
+                        GlassButton(Icons.Rounded.KeyboardArrowDown, "Minimize", enabled, size = 32.dp, iconSize = 22.dp, backdrop = videoBackdrop) {
+                            touched()
+                            onCollapse()
+                        }
                     } else {
                         GlassButton(Icons.Rounded.KeyboardArrowDown, "Minimize", enabled, size = 32.dp, iconSize = 22.dp, backdrop = videoBackdrop) {
                             touched()
@@ -589,18 +633,22 @@ fun VideoContent(
 
 
                     GlassButton(
-                        if (state.zoomToFill) Icons.Rounded.AspectRatio else Icons.Rounded.CropFree,
-                        if (state.zoomToFill) "Fit to screen" else "Fill screen",
+                        if (state.aspectMode == VideoAspectMode.FIT) Icons.Rounded.CropFree else Icons.Rounded.AspectRatio,
+                        when (state.aspectMode) {
+                            VideoAspectMode.FIT -> "Fill screen"
+                            VideoAspectMode.FILL -> "Stretch to fill"
+                            VideoAspectMode.STRETCH -> "Fit to screen"
+                        },
                         enabled,
                         size = 32.dp,
                         iconSize = 18.dp,
-                        tinted = state.zoomToFill,
+                        tinted = state.aspectMode != VideoAspectMode.FIT,
                         backdrop = videoBackdrop,
                     ) {
                         touched()
                         state.toggleZoomToFill()
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(10.dp))
 
 
                     if (pip?.supported == true) {
@@ -608,13 +656,27 @@ fun VideoContent(
                             controlsVisible = false
                             if (!pip.enter(state.videoAspect)) state.actionMessage = "Picture-in-picture is turned off for YTXTube in Settings."
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(10.dp))
                     }
 
 
                     GlassButton(Icons.Rounded.Settings, "Playback settings", enabled, size = 32.dp, iconSize = 20.dp, backdrop = videoBackdrop) {
                         touched()
                         state.sheet = PlayerSheet.Settings
+                    }
+                }
+                // Screen lock lives under the back/minimise button at the top
+                // left, out of the crowded top-right cluster.
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .then(if (fullscreen) Modifier.statusBarsPadding() else Modifier)
+                        .padding(start = 10.dp, top = 52.dp),
+                ) {
+                    GlassButton(Icons.Rounded.Lock, "Lock screen", enabled, size = 32.dp, iconSize = 18.dp, backdrop = videoBackdrop) {
+                        touched()
+                        controlsVisible = false
+                        state.setScreenLock(true)
                     }
                 }
                 Row(
@@ -698,6 +760,9 @@ fun VideoContent(
                             ) { touched(); state.sheet = PlayerSheet.Quality }
                             Spacer(Modifier.width(4.dp))
                         }
+                        // Clear air before the fullscreen toggle so it
+                        // doesn't crowd the buttons beside it in landscape.
+                        Spacer(Modifier.width(12.dp))
                         GlassButton(
                             if (fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                             if (fullscreen) "Exit fullscreen" else "Fullscreen",
@@ -809,6 +874,39 @@ fun VideoContent(
                 )
             }
         }
+        if (state.screenLocked) {
+            // Screen lock (#51): swallow every touch over the player so a
+            // stray tap can't pause/seek/close. Long-press anywhere on the
+            // pill to unlock — a plain tap only shows the hint.
+            var lockHint by remember { mutableStateOf(false) }
+            LaunchedEffect(lockHint) { if (lockHint) { delay(1600); lockHint = false } }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(20f)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent().changes.forEach { it.consume() } } } },
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Column(
+                    Modifier
+                        .padding(end = 14.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .combinedClickable(
+                            onClick = { lockHint = true },
+                            onLongClick = { state.setScreenLock(false) },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(Icons.Rounded.LockOpen, "Unlock screen", tint = Color.White, modifier = Modifier.size(20.dp))
+                    if (lockHint) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Hold to unlock", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -909,16 +1007,29 @@ private fun TonalSkip(icon: ImageVector, description: String, enabled: Boolean, 
 
 
 
-fun Modifier.aspectFit(aspect: Float, cover: Boolean = false) = layout { measurable, constraints ->
+fun Modifier.aspectFit(aspect: Float, cover: Boolean = false) =
+    aspectFit(aspect, if (cover) VideoAspectMode.FILL else VideoAspectMode.FIT)
+
+fun Modifier.aspectFit(aspect: Float, mode: VideoAspectMode) = layout { measurable, constraints ->
     val boxW = constraints.maxWidth.toFloat()
     val boxH = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else boxW / aspect
 
-    val byHeight = (boxW / boxH > aspect) != cover
-    val w = (if (byHeight) boxH * aspect else boxW).roundToInt()
-    val h = (if (byHeight) boxH else boxW / aspect).roundToInt()
-    val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
-    layout(boxW.roundToInt(), boxH.roundToInt()) {
-        placeable.place(((boxW - w) / 2f).roundToInt(), ((boxH - h) / 2f).roundToInt())
+    if (mode == VideoAspectMode.STRETCH) {
+        // Fill the whole box, ignoring the source aspect (#47). The
+        // TextureView inside fills whatever box it is measured into.
+        val placeable = measurable.measure(
+            androidx.compose.ui.unit.Constraints.fixed(boxW.roundToInt(), boxH.roundToInt())
+        )
+        layout(boxW.roundToInt(), boxH.roundToInt()) { placeable.place(0, 0) }
+    } else {
+        val cover = mode == VideoAspectMode.FILL
+        val byHeight = (boxW / boxH > aspect) != cover
+        val w = (if (byHeight) boxH * aspect else boxW).roundToInt()
+        val h = (if (byHeight) boxH else boxW / aspect).roundToInt()
+        val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+        layout(boxW.roundToInt(), boxH.roundToInt()) {
+            placeable.place(((boxW - w) / 2f).roundToInt(), ((boxH - h) / 2f).roundToInt())
+        }
     }
 }
 
@@ -927,11 +1038,13 @@ fun Modifier.aspectFit(aspect: Float, cover: Boolean = false) = layout { measura
 
 
 @Composable
-fun FullscreenPlayer(state: PlayerState, onExit: () -> Unit) {
+fun FullscreenPlayer(state: PlayerState, onExit: () -> Unit, onMinimize: () -> Unit = onExit) {
     VideoContent(
         state = state,
         fullscreen = true,
-        onCollapse = onExit,
+        // The Minimize button must minimise to the mini player (#50), which
+        // is not the same action as leaving fullscreen.
+        onCollapse = onMinimize,
         onToggleFullscreen = onExit,
         modifier = Modifier.fillMaxSize(),
     )
@@ -1162,7 +1275,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Playback Settings",
+                    I18n.t("playback_settings", "Playback Settings"),
                     fontFamily = RoundedHeavy,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
@@ -1180,7 +1293,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                 val qualityText = (state.decodedHeight?.let { "${it}p" } ?: state.details?.quality) ?: "Auto"
                 PlayerSettingItem(
                     icon = Icons.Rounded.HighQuality,
-                    title = "Quality",
+                    title = I18n.t("quality", "Quality"),
                     value = if (QualityPreference.height == null) "Auto ($qualityText)" else qualityText,
                     onClick = {
                         onDismiss()
@@ -1191,7 +1304,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
 
                 PlayerSettingItem(
                     icon = Icons.Rounded.Speed,
-                    title = "Playback speed",
+                    title = I18n.t("playback_speed", "Playback speed"),
                     value = if (state.speed == 1f) "Normal (1.0×)" else "${state.speed}×",
                     onClick = {
                         onDismiss()
@@ -1201,7 +1314,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
 
                 PlayerSettingItem(
                     icon = Icons.Rounded.Headphones,
-                    title = "Audio track",
+                    title = I18n.t("audio_track", "Audio track"),
                     value = AudioTrackPreference.label.ifBlank { "Original" },
                     onClick = {
                         onDismiss()
@@ -1212,7 +1325,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                 val captionsText = if (state.selectedSubtitleLanguage != null) "On" else "Off"
                 PlayerSettingItem(
                     icon = Icons.Rounded.Subtitles,
-                    title = "Captions",
+                    title = I18n.t("captions", "Captions"),
                     value = captionsText,
                     onClick = {
                         onDismiss()
@@ -1223,7 +1336,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
 
                 PlayerSettingItem(
                     icon = Icons.Rounded.Repeat,
-                    title = "Loop video",
+                    title = I18n.t("loop_video", "Loop video"),
                     value = if (state.loopEnabled) "On" else "Off",
                     onClick = { state.toggleLoop() }
                 )
@@ -1231,16 +1344,45 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
 
                 PlayerSettingItem(
                     icon = Icons.Rounded.PlayCircle,
-                    title = "Autoplay",
+                    title = I18n.t("autoplay", "Autoplay"),
                     value = if (state.autoPlayEnabled) "On" else "Off",
                     onClick = { state.toggleAutoPlay() }
                 )
 
 
                 PlayerSettingItem(
-                    icon = if (state.zoomToFill) Icons.Rounded.AspectRatio else Icons.Rounded.CropFree,
-                    title = "Video aspect",
-                    value = if (state.zoomToFill) "Zoom to fill" else "Fit to screen",
+                    icon = Icons.Rounded.Bedtime,
+                    title = I18n.t("sleep_timer", "Sleep timer"),
+                    value = when {
+                        state.sleepAtEndOfVideo -> I18n.t("sleep_end_of_video", "End of video")
+                        state.sleepTimerMinutes != null -> state.sleepTimerLabel
+                        else -> I18n.t("sleep_timer_off", "Off")
+                    },
+                    onClick = {
+                        // Cycle: Off -> 10 -> 15 -> 20 -> 30 -> 45 -> 60 -> End of video -> Off
+                        val options = listOf(10, 15, 20, 30, 45, 60)
+                        when {
+                            state.sleepAtEndOfVideo -> state.clearSleepTimer()
+                            state.sleepTimerMinutes == null -> state.setSleepTimer(options.first())
+                            else -> {
+                                val idx = options.indexOf(state.sleepTimerMinutes)
+                                if (idx in 0 until options.lastIndex) state.setSleepTimer(options[idx + 1])
+                                else if (idx == options.lastIndex) state.enableSleepAtEndOfVideo(true)
+                                else state.setSleepTimer(options.first())
+                            }
+                        }
+                    }
+                )
+
+
+                PlayerSettingItem(
+                    icon = if (state.aspectMode == VideoAspectMode.FIT) Icons.Rounded.CropFree else Icons.Rounded.AspectRatio,
+                    title = I18n.t("video_aspect", "Video aspect"),
+                    value = when (state.aspectMode) {
+                        VideoAspectMode.FILL -> "Zoom to fill"
+                        VideoAspectMode.STRETCH -> "Stretch to fill"
+                        VideoAspectMode.FIT -> "Fit to screen"
+                    },
                     onClick = { state.toggleZoomToFill() }
                 )
 
@@ -1248,7 +1390,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                 val zoomText = if (state.videoZoom > 1.05f) "${(state.videoZoom * 10).toInt() / 10f}× (Reset)" else "1.0×"
                 PlayerSettingItem(
                     icon = Icons.Rounded.ZoomIn,
-                    title = "Video zoom",
+                    title = I18n.t("video_zoom", "Video zoom"),
                     value = zoomText,
                     onClick = { state.resetZoom() }
                 )
@@ -1259,7 +1401,7 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                 state.playingFormat?.let { format ->
                     PlayerSettingItem(
                         icon = Icons.Rounded.Info,
-                        title = "Video format",
+                        title = I18n.t("video_format", "Video format"),
                         value = format,
                         onClick = null
                     )

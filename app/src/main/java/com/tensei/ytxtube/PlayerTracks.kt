@@ -191,6 +191,11 @@ internal fun audioTrackLabel(stream: AudioStream, original: Boolean): String {
 internal fun audioTrackDetail(stream: AudioStream, original: Boolean): String = listOfNotNull(
     if (original) "Default audio" else stream.audioLocale?.getDisplayLanguage(Locale.getDefault())?.takeIf { it.isNotBlank() },
     if (stream.audioTrackType == AudioTrackType.DESCRIPTIVE) "Descriptive" else null,
+    // YouTube's AI auto-dubbed tracks (#39): label them clearly in the audio
+    // sheet so viewers can find the dub in their language. (True on-device
+    // AI dubbing of videos that have no dub is not possible in-app; these
+    // are the dubs YouTube itself generated for the video.)
+    if (stream.audioTrackType == AudioTrackType.DUBBED) "Dubbed" else null,
     stream.format?.name?.replace('_', ' ')?.lowercase(Locale.US)?.replaceFirstChar { it.titlecase(Locale.US) },
     stream.averageBitrate.takeIf { it > 0 }?.let { "${it / 1000} kbps" },
 ).joinToString(" · ")

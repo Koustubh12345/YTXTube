@@ -23,7 +23,32 @@ object Net {
             .dispatcher(dispatcher)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            // Bound a whole call so a wedged request can never spin forever (#49/#52/#43).
+            .callTimeout(45, TimeUnit.SECONDS)
             .connectionPool(okhttp3.ConnectionPool(32, 5, TimeUnit.MINUTES))
+            // Retry idempotent requests on transient network errors / 5xx with
+            // backoff, so a single dropped packet no longer fails a whole load.
+            // 429 is left alone: NewPipeDownloader maps it to ReCaptchaException.
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val idempotent = request.method == "GET" || request.method == "HEAD"
+                var lastError: java.io.IOException? = null
+                var attempt = 0
+                var response: okhttp3.Response? = null
+                while (attempt < 3) {
+                    try {
+                        response = chain.proceed(request)
+                        if (!idempotent || response.code < 500 || attempt == 2) return@addInterceptor response
+                        response.close()
+                    } catch (e: java.io.IOException) {
+                        lastError = e
+                        if (!idempotent || attempt == 2) throw e
+                    }
+                    attempt++
+                    try { Thread.sleep(if (attempt == 1) 500L else 1500L) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+                }
+                response ?: throw lastError ?: java.io.IOException("request failed")
+            }
             .build()
     }
 
