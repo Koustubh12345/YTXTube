@@ -14,7 +14,7 @@
 
 <br/>
 
-[**Download Latest APK (v2.2.0)**](https://github.com/Koustubh12345/YTXTube/releases/latest) &nbsp;•&nbsp; [**🌐 Try YTXTube Web App**](https://koustubh12345.github.io/YTXTube/)
+[**Download Latest APK**](https://github.com/Koustubh12345/YTXTube/releases/latest) &nbsp;•&nbsp; [**🌐 Try YTXTube Web App**](https://koustubh12345.github.io/YTXTube/)
 
 </div>
 
