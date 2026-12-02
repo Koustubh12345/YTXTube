@@ -46,7 +46,7 @@ Web app to watch YouTube videos without ads or sponsors, playing videos at highe
 
 ## Download
 
-[**Download Latest APK (v2.2.0)**](https://github.com/Koustubh12345/YTXTube/releases/latest)
+[**Download Latest APK**](https://github.com/Koustubh12345/YTXTube/releases/latest)
 
 > **Version 2.2.0** · Android 7.0+ · One universal APK for phones, tablets, and Android TV.
 
