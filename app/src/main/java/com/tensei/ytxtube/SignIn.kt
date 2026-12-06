@@ -62,6 +62,24 @@ private const val SIGN_IN_URL =
 
 
 
+// TV: D-pad arrows only scroll a WebView page; remap them to Tab / Shift+Tab so focus
+// moves between fields, links, buttons and into iframes. Center acts as Enter.
+private class TvWebView(context: android.content.Context) : WebView(context) {
+    override fun dispatchKeyEvent(e: android.view.KeyEvent): Boolean {
+        val (code, meta) = when (e.keyCode) {
+            android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_RIGHT ->
+                android.view.KeyEvent.KEYCODE_TAB to 0
+            android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_LEFT ->
+                android.view.KeyEvent.KEYCODE_TAB to android.view.KeyEvent.META_SHIFT_ON
+            android.view.KeyEvent.KEYCODE_DPAD_CENTER -> android.view.KeyEvent.KEYCODE_ENTER to 0
+            else -> return super.dispatchKeyEvent(e)
+        }
+        return super.dispatchKeyEvent(
+            android.view.KeyEvent(e.downTime, e.eventTime, e.action, code, e.repeatCount, meta)
+        )
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
@@ -132,7 +150,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                     cookies.flush()
                     runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
 
-                    WebView(context).apply {
+                    (if (TvMode.isTv) TvWebView(context) else WebView(context)).apply {
                         clearCache(true)
                         clearFormData()
                         clearHistory()
