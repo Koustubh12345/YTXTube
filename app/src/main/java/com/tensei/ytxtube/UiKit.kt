@@ -249,8 +249,14 @@ val LocalVideoMenu = staticCompositionLocalOf<(VideoItem) -> Unit> { {} }
 @Composable
 fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, videoId: String? = null) {
     val model = remember(url, videoId) {
-        val id = videoId ?: url?.let(::ytVideoIdFromThumbUrl)
-        if (id != null) sharpenFeedThumbnail(url, id) else url
+        // Local files (e.g. thumbnails saved with downloads) are used as-is —
+        // never rewritten to a remote YouTube URL, they must work offline.
+        if (url != null && url.startsWith("file://")) {
+            url
+        } else {
+            val id = videoId ?: url?.let(::ytVideoIdFromThumbUrl)
+            if (id != null) sharpenFeedThumbnail(url, id) else url
+        }
     }
     AsyncImage(
         model = model,

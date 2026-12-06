@@ -40,7 +40,11 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSessionService
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
@@ -54,16 +58,21 @@ import java.util.concurrent.Executors
 
 
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
     private val resolver = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
 
     override fun onCreate() {
         super.onCreate()
 
         val sources = YouTubeMediaSourceFactory(this)
-        val player = ExoPlayer.Builder(this, SyncedRenderersFactory(this))
+        // If a hardware decoder fails or hangs at high resolution (the
+        // "1080p freezes, audio continues" report on older phones, #34),
+        // retry on another (software) decoder instead of freezing. The flag
+        // lives on the renderers factory, not the player builder.
+        val renderers = SyncedRenderersFactory(this).apply { setEnableDecoderFallback(true) }
+        val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
             .setBandwidthMeter(PlaybackBandwidth.get())
 
@@ -75,7 +84,7 @@ class PlaybackService : MediaSessionService() {
  2_000,
  25_000,
  25_000,
- 0.75f,
+ 0.9f,
                     ),
                 ).apply {
 
@@ -84,7 +93,10 @@ class PlaybackService : MediaSessionService() {
                     setParameters(
                         buildUponParameters()
                             .setAllowVideoMixedDecoderSupportAdaptiveness(true)
-                            .setAllowVideoNonSeamlessAdaptiveness(true),
+                            .setAllowVideoNonSeamlessAdaptiveness(true)
+                            // Don't hand a decoder a rendition it says it
+                            // cannot handle (#34/#48).
+                            .setExceedRendererCapabilitiesIfNecessary(false),
                     )
                 },
             )
@@ -134,13 +146,12 @@ class PlaybackService : MediaSessionService() {
         player.addListener(StreamRecoverer(player, sources, resolver))
         resumeSaver = ResumeSaver(player).also(player::addListener)
         watchTime = WatchTimeReporter(player).also(player::addListener)
-        session = MediaSession.Builder(this, player)
+        session = MediaLibrarySession.Builder(this, player, SessionCallback())
             .setSessionActivity(openApp)
-            .setCallback(SessionCallback())
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
 
@@ -168,7 +179,89 @@ class PlaybackService : MediaSessionService() {
 
 
 
-    private inner class SessionCallback : MediaSession.Callback {
+    private inner class SessionCallback : MediaLibrarySession.Callback {
+
+        // --- Android Auto / media browsing (#33) ---------------------------
+        // Browsable tree: Root -> Watch History / Recent Music -> playable
+        // videos. Playable items carry the video id as their mediaId, which
+        // onAddMediaItems below already resolves into a stream, so car
+        // play/pause/next/previous and steering-wheel controls just work.
+
+        private fun browsable(id: String, title: String) = MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .build(),
+            )
+            .build()
+
+        private fun playable(video: VideoItem) = MediaItem.Builder()
+            .setMediaId(video.id)
+            .setUri(YouTube.watchUrl(video.id))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(video.title)
+                    .setArtist(video.channel)
+                    .setArtworkUri(video.thumbnail?.let(Uri::parse))
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .build(),
+            )
+            .build()
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: MediaLibraryService.LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> = com.google.common.util.concurrent.Futures.immediateFuture(
+            LibraryResult.ofItem(browsable("root", "YTXTube"), params)
+        )
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: MediaLibraryService.LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            WatchHistory.load()
+            RecentMusic.load()
+            val items: List<MediaItem> = when (parentId) {
+                "root" -> listOf(
+                    browsable("history", "Watch History"),
+                    browsable("music", "Recent Music"),
+                )
+                "history" -> WatchHistory.videos.take(50).map(::playable)
+                "music" -> RecentMusic.items.take(50).map(::playable)
+                else -> emptyList()
+            }
+            return com.google.common.util.concurrent.Futures.immediateFuture(
+                LibraryResult.ofItemList(com.google.common.collect.ImmutableList.copyOf(items), params)
+            )
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            WatchHistory.load()
+            RecentMusic.load()
+            val item = when (mediaId) {
+                "root", "history", "music" -> browsable(mediaId, "YTXTube")
+                else -> (WatchHistory.videos + RecentMusic.items).firstOrNull { it.id == mediaId }
+                    ?.let(::playable)
+                    ?: MediaItem.Builder().setMediaId(mediaId).setUri(YouTube.watchUrl(mediaId)).build()
+            }
+            return com.google.common.util.concurrent.Futures.immediateFuture(LibraryResult.ofItem(item, null))
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -234,7 +327,18 @@ private class StreamRecoverer(
     private var lastPositionMs = 0L
 
     override fun onPlayerError(error: PlaybackException) {
-        if (error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return
+        // Recoverable: refused/expired streams, transient network failures, and
+        // decoder/renderer failures (#34 — with decoder fallback enabled the
+        // rebuilt player retries on a working decoder instead of freezing
+        // the picture while the audio carries on).
+        // PlaybackException decoder/renderer error codes live in the 3000 range.
+        val isDecoderError = error.errorCode in 3000..3999
+        val recoverable = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+            isDecoderError
+        if (!recoverable) return
         val item = player.currentMediaItem ?: return
 
         if (item.localConfiguration?.uri?.scheme == "file") return
@@ -246,10 +350,12 @@ private class StreamRecoverer(
         }
         lastId = id
         lastPositionMs = position
-        Log.i("YTXTube", "stream refused for $id; re-extracting and resuming at ${position / 1000}s")
+        Log.i("YTXTube", "playback error ${error.errorCodeName} for $id; re-extracting and resuming at ${position / 1000}s")
         StreamRecovery.failed = null
         StreamRecovery.recovering = id
-        StreamCache.invalidate(id)
+        // For decoder errors the extracted streams are fine — the rendition /
+        // decoder choice was not — so keep the cache and just rebuild.
+        if (!isDecoderError) StreamCache.invalidate(id)
         resolver.execute {
             val result = runCatching { StreamCache.getOrLoad(id) }
             main.post {
@@ -532,10 +638,17 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
             )
         }
 
-        if (QualityPreference.height == null && picked.audio != null) {
+        // The Settings quality mode must drive the real playback path (#48):
+        // HIGH and SPECIFIC used to be ignored here because only the legacy
+        // in-player height was checked, so those users silently got the
+        // network-capped adaptive ladder and visibly worse quality.
+        val qualityMode = QualityPreference.videoQualityMode
+        val useAdaptive = QualityPreference.height == null &&
+            (qualityMode == PlaybackQualityMode.AUTO || qualityMode == PlaybackQualityMode.HIGH)
+        if (useAdaptive && picked.audio != null) {
             val adaptive = adaptiveVideo(info, mediaItem)
             if (adaptive != null) {
-                Log.i("YTXTube", "media source ${mediaItem.mediaId}: adaptive video up to ${NetworkSpeed.linkHeight()}p + audio itag ${picked.audio.itag}")
+                Log.i("YTXTube", "media source ${mediaItem.mediaId}: adaptive video ($qualityMode) up to ${if (qualityMode == PlaybackQualityMode.HIGH) 2160 else NetworkSpeed.linkHeight()}p + audio itag ${picked.audio.itag}")
                 return MergingMediaSource(true, true, adaptive, source(picked.audio, info.duration, mediaItem))
             }
         }
@@ -571,7 +684,8 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         // Build the ladder up to what the link itself could carry and let ExoPlayer's
         // bandwidth meter choose the starting rung. It starts conservatively and climbs
         // as real throughput is measured, so fast connections still reach high quality.
-        val maxTier = NetworkSpeed.linkHeight()
+        // HIGH mode (#48) ignores the link estimate and ladders to the best tier.
+        val maxTier = if (QualityPreference.videoQualityMode == PlaybackQualityMode.HIGH) 2160 else NetworkSpeed.linkHeight()
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->
             runCatching {

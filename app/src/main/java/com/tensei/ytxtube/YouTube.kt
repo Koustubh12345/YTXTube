@@ -58,7 +58,12 @@ data class VideoItem(
 
     val localUri: String? = null,
     val isLive: Boolean = false,
+    /** True for Shorts (set by the Shorts parsers); Library splits history on it. */
+    val isShort: Boolean = false,
 )
+
+/** A Short for display purposes: flagged, or short enough to only be one. */
+fun VideoItem.looksShort(): Boolean = isShort || durationSec in 1..61
 
 
 fun VideoItem.channelId(): String? =
@@ -235,9 +240,9 @@ object YouTube {
     }
 
     suspend fun details(id: String): VideoDetails = withContext(Dispatchers.IO) {
-        HdrFormats.prefetch(id)
+        if (QualityPreference.hdrEnabled) HdrFormats.prefetch(id)
         val info = StreamCache.getOrLoad(id)
-        HdrFormats.install(id, info)
+        if (QualityPreference.hdrEnabled) HdrFormats.install(id, info)
         val picked = StreamSelection.pick(info)
         val isLive = info.streamType == StreamType.LIVE_STREAM
         VideoDetails(
@@ -441,6 +446,7 @@ object YouTube {
                 "This is a members-only video. YTXTube can't play members-only videos yet."
             else "This video isn't available."
         is ReCaptchaException -> "YouTube is rate-limiting requests right now. Try again in a minute."
+        is SessionRejectedException -> "YouTube rejected the session. Sign out and sign in again."
         is IOException -> "Couldn't reach YouTube. Check your connection."
         else -> "Something went wrong loading this. Try again."
     }
@@ -500,7 +506,12 @@ object StreamCache {
         val running = inflight.putIfAbsent(id, mine)
         val task = running ?: mine.also { it.run() }
         try {
-            return task.get()
+            // Never wait forever on a wedged extraction (#49/#52/#43): a stuck
+            // load must surface as a retryable error, not an endless spinner.
+            return task.get(45, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            if (running == null) { task.cancel(true); inflight.remove(id, mine) }
+            throw java.io.IOException("Loading timed out. Check your connection and try again.", e)
         } catch (e: ExecutionException) {
             throw e.cause ?: e
         } finally {
@@ -514,7 +525,7 @@ object StreamCache {
      * used to make the tapped video wait behind an unrelated prefetch. Four lanes keep the
      * critical one moving without hammering YouTube.
      */
-    private val prefetcher = Executors.newFixedThreadPool(4)
+    private val prefetcher = Executors.newFixedThreadPool(6)
 
     fun prefetch(id: String) {
         if (get(id) != null || inflight.containsKey(id)) return
@@ -563,6 +574,7 @@ enum class PlaybackQualityMode(val label: String, val subtitle: String) {
 object QualityPreference {
     private const val KEY = "quality_height"
     private const val KEY_HDR = "quality_hdr"
+    private const val KEY_HDR_ENABLED = "hdr_enabled"
     private const val KEY_VIDEO_MODE = "video_quality_mode"
     private const val KEY_SHORTS_MODE = "shorts_quality_mode"
     private const val KEY_SPECIFIC_VIDEO = "specific_video_height"
@@ -576,6 +588,22 @@ object QualityPreference {
     /** Prefer HDR when the screen and a decoder both support it. */
     var hdr by mutableStateOf(false)
         private set
+
+    /**
+     * Master HDR switch (#42). Separate from the per-pick [hdr] flag so a user
+     * can turn HDR off entirely — in Auto as well as for a fixed quality —
+     * without pinning a resolution. Defaults on for HDR-capable devices.
+     */
+    var hdrEnabled by mutableStateOf(true)
+        private set
+
+    /** HDR is only ever used when the master switch, the pick and the device all allow it. */
+    val effectiveHdr: Boolean get() = hdrEnabled && hdr && HdrSupport.isSupported
+
+    fun applyHdrEnabled(enabled: Boolean) {
+        hdrEnabled = enabled
+        prefs?.edit()?.putBoolean(KEY_HDR_ENABLED, enabled)?.apply()
+    }
 
     var videoQualityMode by mutableStateOf(PlaybackQualityMode.AUTO)
         private set
@@ -605,6 +633,7 @@ object QualityPreference {
         prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
         height = prefs?.getInt(KEY, 0)?.takeIf { it > 0 }?.takeIf { it in QUALITY_LADDER }
         hdr = prefs?.getBoolean(KEY_HDR, HdrSupport.isSupported) ?: HdrSupport.isSupported
+        hdrEnabled = prefs?.getBoolean(KEY_HDR_ENABLED, HdrSupport.isSupported) ?: HdrSupport.isSupported
         videoQualityMode = PlaybackQualityMode.fromKey(prefs?.getString(KEY_VIDEO_MODE, "AUTO"))
         shortsQualityMode = PlaybackQualityMode.fromKey(prefs?.getString(KEY_SHORTS_MODE, "AUTO"))
         specificVideoHeight = prefs?.getInt(KEY_SPECIFIC_VIDEO, 0)?.takeIf { it > 0 }
@@ -711,6 +740,11 @@ object StreamSelection {
             .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 }
         if (allowHdr) return all
         val sdr = all.filterNot(HdrSupport::isHdrCodec)
+        // When the user turned HDR off in Settings (#42), honour it strictly:
+        // never silently fall back to HDR renditions. Callers fall back to the
+        // SDR muxed/HLS streams instead. The ifEmpty fallback stays only for
+        // the capability case (device cannot show HDR).
+        if (!QualityPreference.hdrEnabled) return sdr
         return sdr.ifEmpty { all }
     }
 
@@ -727,7 +761,7 @@ object StreamSelection {
         // Auto uses the measured throughput, not the link speed: a Wi-Fi link can report
         // hundreds of megabits while the connection behind it cannot feed 4K. A manual
         // choice still wins and is honoured as the closest rendition at or below it.
-        val hdr = QualityPreference.hdr && HdrSupport.isSupported
+        val hdr = QualityPreference.effectiveHdr
         val videoMode = QualityPreference.videoQualityMode
         val candidates = usableVideos(info, hdr)
         val video = when {
@@ -851,6 +885,16 @@ object StreamSelection {
             tracks.firstOrNull { it.key == wanted }?.let { return it.stream }
             // Preferences written by the old key format carried the itag as a suffix.
             tracks.firstOrNull { wanted.startsWith(it.key) }?.let { return it.stream }
+        } else {
+            // No explicit pick (#39): if YouTube offers an auto-dub in the
+            // app's own language, prefer it over the original — that's what
+            // the reporter asked for (e.g. Vietnamese UI → Vietnamese dub).
+            val lang = LanguageSettings.effectiveLanguageCode()
+            tracks.firstOrNull {
+                !it.isOriginal &&
+                    it.stream.audioTrackType == AudioTrackType.DUBBED &&
+                    it.stream.audioLocale?.language?.substringBefore('-') == lang
+            }?.let { return it.stream }
         }
         return tracks.firstOrNull { it.isOriginal }?.stream ?: tracks.first().stream
     }
@@ -862,7 +906,7 @@ object StreamSelection {
      */
     fun pickShorts(info: StreamInfo): Picked {
         val chosen = QualityPreference.height
-        val hdr = QualityPreference.hdr && HdrSupport.isSupported
+        val hdr = QualityPreference.effectiveHdr
         fun order(): Comparator<VideoStream> =
             compareBy<VideoStream> { it.tier() }
                 .thenBy { if (hdr && HdrSupport.isHdr(it)) 1 else 0 }
@@ -908,7 +952,9 @@ object StreamSelection {
                     ?: candidates.minWithOrNull(lowest())
             }
         }
-        val audio = audioTracks(info).firstOrNull { it.isOriginal }?.stream
+        // Shorts honour the same audio choice as long videos (#39): the
+        // user's picked track, or a dub in the app's language when offered.
+        val audio = selectAudio(info)
             ?: info.audioStreams.filter { it.isUrl }
                 .maxByOrNull { kotlin.math.max(it.averageBitrate, it.bitrate) }
         if (video != null && audio != null) return Picked(video, audio, null)
@@ -966,7 +1012,7 @@ object StreamSelection {
 
 
     fun autoLadder(info: StreamInfo, maxTier: Int = MAX_TIER): List<VideoStream> {
-        val hdr = QualityPreference.hdr && HdrSupport.isSupported
+        val hdr = QualityPreference.effectiveHdr
         val usable = usableVideos(info, hdr).filter {
             it.tier() in 1..maxTier && it.itagItem != null
         }
@@ -980,7 +1026,8 @@ object StreamSelection {
             .sortedBy { it.tier() }
     }
 
-    fun hdrHeights(info: StreamInfo): List<Int> = HdrFormats.hdrHeights(info)
+    fun hdrHeights(info: StreamInfo): List<Int> =
+        if (QualityPreference.hdrEnabled) HdrFormats.hdrHeights(info) else emptyList()
 
     fun heights(info: StreamInfo): List<Int> {
         val allProgressive = info.videoOnlyStreams

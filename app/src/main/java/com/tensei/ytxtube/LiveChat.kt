@@ -314,6 +314,7 @@ object LiveChatFeed {
         pageParams: String?,
         text: String,
     ): List<LiveChatMessage> {
+        Account.refreshConfigIfStale()
         val params = pageParams ?: channelId?.let { liveMessageParams(it, videoId) }
             ?: throw IOException("Chat isn't ready yet. Try again in a moment.")
         val body = JSONObject()

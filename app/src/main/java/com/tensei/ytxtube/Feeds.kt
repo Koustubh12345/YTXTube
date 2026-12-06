@@ -17,8 +17,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
@@ -61,6 +68,9 @@ class FeedState(
 ) {
     var videos by mutableStateOf<List<VideoItem>>(emptyList())
         private set
+    /** Shorts shelf items carried by the first page (Home). */
+    var shorts by mutableStateOf<List<VideoItem>>(emptyList())
+        private set
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -90,6 +100,7 @@ class FeedState(
             runCatching { if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null) }
                 .onSuccess {
                     videos = it.videos
+                    if (it.shorts.isNotEmpty()) shorts = it.shorts
                     next = it.next
                     generation++
                     if (freshOnRefresh) it.videos.forEach { v -> shown += v.id }
@@ -135,13 +146,13 @@ class FeedState(
             pages++
         }
         if (fresh.isEmpty()) return first
-        return FeedPage(fresh.values.toList(), token)
+        return FeedPage(fresh.values.toList(), token, shorts = first.shorts)
     }
 
     fun reset() {
         job?.cancel()
         shown.clear()
-        videos = emptyList(); next = null; loaded = false; loading = false; error = null
+        videos = emptyList(); shorts = emptyList(); next = null; loaded = false; loading = false; error = null
     }
 
     private companion object {
@@ -160,7 +171,13 @@ class FeedState(
 class LibraryData(scope: CoroutineScope) {
 
     val home = FeedState(scope, freshOnRefresh = true) { InnerTube.homeFeed(it) }
-    val subscriptions = FeedState(scope) { InnerTube.subscriptionsFeed(it) }
+    val subscriptions = FeedState(scope) {
+        // Signed out: serve the on-device subscriptions imported from a
+        // Takeout CSV (#45) instead of failing with "signed out".
+        if (Account.signedIn) InnerTube.subscriptionsFeed(it)
+        else if (it == null) LocalSubscriptions.feed()
+        else FeedPage(emptyList(), null)
+    }
     val history = FeedState(scope) { InnerTube.history(it) }
     var channels by mutableStateOf<List<ChannelRef>>(emptyList())
         private set
@@ -172,7 +189,9 @@ class LibraryData(scope: CoroutineScope) {
     fun loadPlaylists() = scope.launch { runCatching { InnerTube.playlists() }.onSuccess { playlists = it } }
 
     fun playlistFeed(id: String) = FeedState(scope) {
-        if (id == "MDL") {
+        if (id.startsWith(LocalPlaylists.ID_PREFIX)) {
+            FeedPage(LocalPlaylists.videosFor(id), null)
+        } else if (id == "MDL") {
             val items = Downloads.musicDownloads.map { it.toVideoItem() }
             FeedPage(items, null)
         } else if (id == "DL") {
@@ -232,6 +251,10 @@ fun FeedList(
     filterScrollKey: Any? = null,
 
     channelAvatarSeed: Map<String, String?> = emptyMap(),
+
+    /** When non-empty, a YouTube-style Shorts shelf is woven into the list. */
+    shortsShelf: List<VideoItem> = emptyList(),
+    onOpenShort: (VideoItem) -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
     val listVideos = videos ?: feed.videos
@@ -252,7 +275,14 @@ fun FeedList(
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
     LazyColumn(state = list, contentPadding = contentPadding) {
         header()
-        videoCards(listVideos, onOpen)
+        // YouTube weaves a Shorts shelf into Home after the first few
+        // videos; mirror that instead of mixing Shorts in as video cards.
+        val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
+        if (shelfAt >= 0) {
+            videoCards(listVideos.take(shelfAt), onOpen)
+            item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
+            videoCards(listVideos.drop(shelfAt), onOpen)
+        } else videoCards(listVideos, onOpen)
         when {
 
 
@@ -296,4 +326,63 @@ fun PullToRefresh(enabled: Boolean, refreshing: Boolean, onRefresh: () -> Unit, 
             )
         },
     ) { content() }
+}
+
+
+/** YouTube-style Shorts shelf for Home: a titled horizontal row of portrait cards. */
+@Composable
+fun ShortsShelf(shorts: List<VideoItem>, onOpenShort: (VideoItem) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.PlayCircle,
+                contentDescription = null,
+                tint = c.error,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                I18n.t("tab_shorts", "Shorts"),
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 17.sp,
+                color = c.onSurface,
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(shorts.take(8), key = { "shelf-" + it.id }) { short ->
+                Column(
+                    Modifier
+                        .width(112.dp)
+                        .pressable(pressedScale = 0.96f) { onOpenShort(short) },
+                ) {
+                    Thumbnail(short.thumbnail, Modifier.fillMaxWidth().aspectRatio(3f / 4f), radius = 12, videoId = short.id)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        short.title,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = c.onSurface,
+                    )
+                    if (short.views > 0) {
+                        Text(
+                            formatCount(short.views) + " " + I18n.t("views", "views"),
+                            fontSize = 11.5.sp,
+                            color = c.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

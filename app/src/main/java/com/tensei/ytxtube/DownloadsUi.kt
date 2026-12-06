@@ -338,7 +338,7 @@ private fun DownloadRow(task: DownloadTask, onOpen: (() -> Unit)?) {
         Row(verticalAlignment = Alignment.Top) {
             Box {
                 Thumbnail(
-                    task.thumbnail,
+                    task.thumbFile?.let { "file://$it" } ?: task.thumbnail,
                     Modifier.size(width = 132.dp, height = 74.dp),
                     radius = 12,
                     videoId = task.videoId,
