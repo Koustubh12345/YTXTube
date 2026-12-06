@@ -192,6 +192,9 @@ fun Modifier.tvRestoreFocus(id: String): Modifier = composed {
     Modifier.focusRequester(requester)
 }
 
+/** TV: the side rail sends Left here (the feed area); spatial search alone picks the nearest header icon and the feed is unreachable. */
+object TvContentFocus { val requester = FocusRequester(); val rail = FocusRequester() }
+
 /**
  * TV: in-window sheets (speed, audio, settings) don't take focus when they appear, leaving the remote dead.
  * Pulls focus to the first focusable child once shown. No-op off TV.

@@ -104,6 +104,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -330,7 +335,7 @@ fun YtxTubeApp() {
     // lost whenever the focused screen leaves composition. Give the bottom
     // bar focus on every tab change so the remote always has a starting
     // point — from the bar, spatial navigation reaches search, cards, rows.
-    val tvBarFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val tvBarFocus = TvContentFocus.rail
     LaunchedEffect(tab) {
         if (TvMode.isTv) {
             kotlinx.coroutines.delay(80)
@@ -960,6 +965,8 @@ fun YtxTubeApp() {
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 10.dp)
+                    // TV: Left from the rail enters the feed; spatial search alone picks the nearest header icon.
+                    .onPreviewKeyEvent { e -> e.key == Key.DirectionLeft && e.type == KeyEventType.KeyDown && runCatching { TvContentFocus.requester.requestFocus() }.isSuccess }
                     .onFocusChanged { navFocused = it.hasFocus },
             )
         }
