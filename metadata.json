@@ -1,0 +1,6 @@
+{
+  "name": "YTXTube Desktop",
+  "description": "Liquid Glass YouTube & YouTube Music desktop client with ad-free 4K playback, Shorts, synced Apple Music-style lyrics, and high-quality video and audio downloads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
