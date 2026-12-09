@@ -368,13 +368,33 @@ export async function resolveInstantAdFreeStream(
 
   if (firstWinner) {
     if (firstWinner.qualityLabel === '360p' && options.onHdUpgrade) {
-      void savetubePromise
-        .then(() => hdHolder.promise)
-        .then((hd) => {
-          if (hd && hd.downloadUrl !== firstWinner.downloadUrl) {
-            options.onHdUpgrade?.(hd);
+      const onHdUpgrade = options.onHdUpgrade;
+      void (async () => {
+        const hd = await savetubePromise
+          .then(() => hdHolder.promise)
+          .catch(() => null);
+        if (hd && hd.downloadUrl !== firstWinner.downloadUrl) {
+          onHdUpgrade(hd);
+          return;
+        }
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await new Promise((resolve) => {
+            window.setTimeout(resolve, 8000);
+          });
+          const retry = await resolveAdFreeDirectStream(videoId, {
+            isAudio: false,
+            height: 720,
+          }).catch(() => null);
+          if (
+            retry &&
+            retry.downloadUrl !== firstWinner.downloadUrl &&
+            retry.qualityLabel !== '360p'
+          ) {
+            onHdUpgrade(retry);
+            return;
           }
-        });
+        }
+      })();
     }
     return firstWinner;
   }
@@ -397,7 +417,7 @@ export async function resolveInstantAdFreeStream(
 }
 
 let activePrefetches = 0;
-const MAX_CONCURRENT_PREFETCHES = 2;
+const MAX_CONCURRENT_PREFETCHES = 3;
 
 export function prefetchAdFreeStream(videoId: string, height = 360): void {
   if (!videoId || activePrefetches >= MAX_CONCURRENT_PREFETCHES) return;

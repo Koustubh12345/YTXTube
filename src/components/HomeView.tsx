@@ -224,8 +224,14 @@ export function HomeView({
                 <div className="relative aspect-video w-full overflow-hidden rounded-2xl bg-[var(--ytx-surface-2)]">
                   <button
                     type="button"
-                    onPointerEnter={() => prefetchAdFreeStream(video.id, 360)}
-                    onTouchStart={() => prefetchAdFreeStream(video.id, 360)}
+                    onPointerEnter={() => {
+                      prefetchAdFreeStream(video.id, 360);
+                      prefetchAdFreeStream(video.id, 720);
+                    }}
+                    onTouchStart={() => {
+                      prefetchAdFreeStream(video.id, 360);
+                      prefetchAdFreeStream(video.id, 720);
+                    }}
                     onClick={() => onSelectVideo(video)}
                     aria-label={`Watch ${video.title}`}
                     className="block h-full w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ytx-accent)]"

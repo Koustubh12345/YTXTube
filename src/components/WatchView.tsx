@@ -252,7 +252,7 @@ export function WatchView({
           }
         }
       );
-    }, 9000);
+    }, 7000);
     return () => {
       if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
     };
@@ -495,7 +495,13 @@ export function WatchView({
     setShowQualityMenu(false);
     setShowSettingsSheet(false);
     setEngine('loading');
-    const resolved = await resolveAdFreeDirectStream(activeVideo.id, { isAudio: false, height });
+    let resolved = await resolveAdFreeDirectStream(activeVideo.id, { isAudio: false, height });
+    if (!resolved?.downloadUrl) {
+      await new Promise((resolve) => {
+        window.setTimeout(resolve, 1500);
+      });
+      resolved = await resolveAdFreeDirectStream(activeVideo.id, { isAudio: false, height });
+    }
     if (resolved?.downloadUrl) {
       if (resumeAt > 1) pendingResumeTimeRef.current = resumeAt;
       setSelectedStreamUrl(resolved.downloadUrl);
@@ -1469,8 +1475,14 @@ export function WatchView({
                 <button
                   key={rel.id}
                   type="button"
-                  onPointerEnter={() => prefetchAdFreeStream(rel.id, 360)}
-                  onTouchStart={() => prefetchAdFreeStream(rel.id, 360)}
+                  onPointerEnter={() => {
+                    prefetchAdFreeStream(rel.id, 360);
+                    prefetchAdFreeStream(rel.id, 720);
+                  }}
+                  onTouchStart={() => {
+                    prefetchAdFreeStream(rel.id, 360);
+                    prefetchAdFreeStream(rel.id, 720);
+                  }}
                   onClick={() => onSelectVideo(rel)}
                   className="group flex w-full cursor-pointer gap-3 rounded-2xl p-1.5 text-left transition-colors hover:bg-[var(--ytx-surface-2)]"
                 >
