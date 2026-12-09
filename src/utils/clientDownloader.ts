@@ -351,7 +351,17 @@ export async function resolveInstantAdFreeStream(
       return res;
     });
 
-    return firstResolved([fastPromise, hdHolder.promise]);
+    const first = await firstResolved([fastPromise, hdHolder.promise]);
+    if (first && first.qualityLabel === '360p') {
+      const hd = await Promise.race([
+        hdHolder.promise,
+        new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), 1600);
+        }),
+      ]);
+      if (hd) return hd;
+    }
+    return first;
   })();
 
   const firstWinner = await firstResolved([pipedPromise, savetubePromise]);

@@ -110,6 +110,7 @@ export function WatchView({
   const pendingResumeTimeRef = useRef<number | null>(
     initialResumeTime && initialResumeTime > 0 ? initialResumeTime : null
   );
+  const stallTimerRef = useRef<number | null>(null);
   const [engine, setEngine] = useState<'loading' | 'native' | 'unavailable'>(
     initialStreamUrl ? 'native' : 'loading'
   );
@@ -226,6 +227,36 @@ export function WatchView({
       cancelled = true;
     };
   }, [details?.playableStreamUrl, details?.progressiveFormats, initialStreamUrl, onStreamReady, retryTick, video.durationSec, video.id]);
+
+  useEffect(() => {
+    if (engine !== 'native' || !selectedStreamUrl) return;
+    if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+    stallTimerRef.current = window.setTimeout(() => {
+      const el = videoRef.current;
+      if (!el || el.readyState >= 2 || el.currentTime > 0) return;
+      const height = Number.parseInt(selectedQualityLabel, 10) || 0;
+      const nextHeight =
+        height >= 1080 || height === 0 ? 720 : height === 720 ? 480 : height === 480 ? 360 : 0;
+      if (nextHeight === 0) {
+        setEngine('unavailable');
+        return;
+      }
+      void resolveAdFreeDirectStream(video.id, { isAudio: false, height: nextHeight }).then(
+        (res) => {
+          if (res?.downloadUrl) {
+            setSelectedStreamUrl(res.downloadUrl);
+            setSelectedQualityLabel(res.qualityLabel || `${nextHeight}p`);
+            setEngine('native');
+          } else {
+            setEngine('unavailable');
+          }
+        }
+      );
+    }, 9000);
+    return () => {
+      if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+    };
+  }, [engine, selectedStreamUrl, selectedQualityLabel, video.id]);
 
   useEffect(() => {
     if (sleepMinutes <= 0) return;
@@ -625,6 +656,7 @@ export function WatchView({
                   loop={loopEnabled}
                   muted={isMuted}
                   onPlay={() => {
+                    if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
                     setIsPlaying(true);
                     if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current);
                     hideControlsTimer.current = window.setTimeout(() => {
@@ -636,6 +668,9 @@ export function WatchView({
                     setShowControls(true);
                   }}
                   onTimeUpdate={handleNativeTimeUpdate}
+                  onCanPlay={() => {
+                    if (stallTimerRef.current) window.clearTimeout(stallTimerRef.current);
+                  }}
                   onLoadedMetadata={(e) => {
                     const el = e.currentTarget;
                     el.volume = volume;
