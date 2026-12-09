@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -93,12 +93,14 @@ export function SettingsView({
               <Eye size={17} />
             </div>
             <div>
-              <div className="text-[11px] font-semibold text-[var(--ytx-text-muted)]">
-                Total Visits
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ytx-text-muted)]">
+                <span className="relative flex h-1.5 w-1.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                </span>
+                Total Visits · Live
               </div>
-              <div className="font-mono-num text-base font-bold leading-tight text-[var(--ytx-text)]">
-                {totalVisits !== null ? totalVisits.toLocaleString() : 'Loading...'}
-              </div>
+              <AnimatedVisitsValue value={totalVisits} />
             </div>
           </div>
         </div>
@@ -509,6 +511,60 @@ export function SettingsView({
       </div>
 
       <DonateModal open={donateOpen} onClose={() => setDonateOpen(false)} />
+    </div>
+  );
+}
+
+function AnimatedVisitsValue({ value }: { value: number | null }) {
+  const [display, setDisplay] = useState<number | null>(value);
+  const [pulse, setPulse] = useState(false);
+  const prevRef = useRef<number | null>(value);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (value === null) return;
+    const from = prevRef.current;
+    prevRef.current = value;
+    if (from === null || from === value) {
+      setDisplay(value);
+      return;
+    }
+    if (value > from) {
+      setPulse(true);
+      window.setTimeout(() => setPulse(false), 650);
+    }
+    const start = performance.now();
+    const durationMs = 700;
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setDisplay(Math.round(from + (value - from) * eased));
+      if (t < 1) {
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
+  }, [value]);
+
+  return (
+    <div className="font-mono-num text-base font-bold leading-tight text-[var(--ytx-text)]">
+      {display !== null ? (
+        <span
+          className="inline-block transition-transform duration-300"
+          style={{
+            transform: pulse ? 'scale(1.22)' : 'scale(1)',
+            color: pulse ? 'var(--ytx-accent)' : undefined,
+          }}
+        >
+          {display.toLocaleString()}
+        </span>
+      ) : (
+        'Loading...'
+      )}
     </div>
   );
 }

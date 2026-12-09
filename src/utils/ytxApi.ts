@@ -22,8 +22,17 @@ import {
   loadRecommendationProfile,
   rankAndDiversifyFeed,
 } from './recommendationEngine';
+import { fetchPipedFromBase, racePipedJson } from './pipedInstances';
 
-const PIPED_API_BASE = 'https://api.piped.private.coffee';
+function encodePageToken(base: string, token: string | null): string | null {
+  return token ? `${base}|${token}` : null;
+}
+
+function decodePageToken(encoded: string): { base: string; token: string } | null {
+  const idx = encoded.indexOf('|');
+  if (idx <= 0) return null;
+  return { base: encoded.slice(0, idx), token: encoded.slice(idx + 1) };
+}
 
 let detectedStaticMode: boolean | null =
   typeof window !== 'undefined' &&
@@ -436,17 +445,31 @@ async function fetchPipedSearchWithPage(
     return { items: cached.items, nextpage: cached.nextpage };
   }
 
-  const endpoint = nextpage
-    ? `${PIPED_API_BASE}/nextpage/search?nextpage=${encodeURIComponent(nextpage)}&q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}`
-    : `${PIPED_API_BASE}/search?q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}`;
-
-  const res = await fetch(endpoint, { signal: AbortSignal.timeout(9000) });
-  if (!res.ok) throw new Error('Piped search unavailable');
-  const data = (await res.json()) as { items?: PipedItem[]; nextpage?: string | null };
+  let data: { items?: PipedItem[]; nextpage?: string | null };
+  let usedBase: string;
+  if (nextpage) {
+    const decoded = decodePageToken(nextpage);
+    const rawToken = decoded ? decoded.token : nextpage;
+    const path = `/nextpage/search?nextpage=${encodeURIComponent(rawToken)}&q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}`;
+    if (decoded) {
+      data = await fetchPipedFromBase<{ items?: PipedItem[]; nextpage?: string | null }>(decoded.base, path, 9000);
+      usedBase = decoded.base;
+    } else {
+      const raced = await racePipedJson<{ items?: PipedItem[]; nextpage?: string | null }>(path, 9000);
+      data = raced.data;
+      usedBase = raced.base;
+    }
+  } else {
+    const path = `/search?q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}`;
+    const raced = await racePipedJson<{ items?: PipedItem[]; nextpage?: string | null }>(path, 9000);
+    data = raced.data;
+    usedBase = raced.base;
+  }
   const mapped = (data.items || [])
     .map((item) => mapPipedItem(item, forceShort, forceMusic))
     .filter((v): v is VideoItem => Boolean(v));
-  const next = typeof data.nextpage === 'string' && data.nextpage.length > 0 ? data.nextpage : null;
+  const rawNext = typeof data.nextpage === 'string' && data.nextpage.length > 0 ? data.nextpage : null;
+  const next = encodePageToken(usedBase, rawNext);
 
   if (mapped.length > 0) {
     if (pipedSearchCache.size > 90) {
@@ -688,16 +711,30 @@ export async function fetchVideoComments(
   nextPage?: string | null
 ): Promise<{ comments: CommentItem[]; nextpage: string | null; commentCount?: number }> {
   try {
-    const url = nextPage
-      ? `${PIPED_API_BASE}/nextpage/comments/${encodeURIComponent(videoId)}?nextpage=${encodeURIComponent(nextPage)}`
-      : `${PIPED_API_BASE}/comments/${encodeURIComponent(videoId)}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
-    if (!res.ok) return { comments: [], nextpage: null };
-    const data = (await res.json()) as {
+    type CommentsData = {
       comments?: PipedCommentRaw[];
       nextpage?: string | null;
       commentCount?: number;
     };
+    let data: CommentsData;
+    let usedBase: string;
+    if (nextPage) {
+      const decoded = decodePageToken(nextPage);
+      const rawToken = decoded ? decoded.token : nextPage;
+      const path = `/nextpage/comments/${encodeURIComponent(videoId)}?nextpage=${encodeURIComponent(rawToken)}`;
+      if (decoded) {
+        data = await fetchPipedFromBase<CommentsData>(decoded.base, path, 7000);
+        usedBase = decoded.base;
+      } else {
+        const raced = await racePipedJson<CommentsData>(path, 7000);
+        data = raced.data;
+        usedBase = raced.base;
+      }
+    } else {
+      const raced = await racePipedJson<CommentsData>(`/comments/${encodeURIComponent(videoId)}`, 7000);
+      data = raced.data;
+      usedBase = raced.base;
+    }
 
     const mapped: CommentItem[] = (data.comments || [])
       .filter((c) => Boolean(c.commentText))
@@ -717,7 +754,10 @@ export async function fetchVideoComments(
 
     return {
       comments: mapped,
-      nextpage: typeof data.nextpage === 'string' && data.nextpage.length > 0 ? data.nextpage : null,
+      nextpage: encodePageToken(
+        usedBase,
+        typeof data.nextpage === 'string' && data.nextpage.length > 0 ? data.nextpage : null
+      ),
       commentCount: typeof data.commentCount === 'number' && data.commentCount > 0 ? data.commentCount : undefined,
     };
   } catch {
@@ -850,10 +890,8 @@ export async function fetchVideoDetails(
   let audioStreamUrl: string | undefined;
 
   const [streamsRes, searchMatchRes, votesData] = await Promise.all([
-    fetch(`${PIPED_API_BASE}/streams/${encodeURIComponent(videoId)}`, {
-      signal: AbortSignal.timeout(5000),
-    })
-      .then((r) => (r.ok ? r.json() : null))
+    racePipedJson<Record<string, unknown>>(`/streams/${encodeURIComponent(videoId)}`, 6000)
+      .then((r) => r.data)
       .catch(() => null),
     fetchPipedSearch(videoId, 'videos').catch(() => [] as VideoItem[]),
     votesPromise,
@@ -954,16 +992,13 @@ export async function fetchVideoDetails(
   let channelVideos: VideoItem[] = [];
   if (channelId && (!subscriberCountText || related.length < 6)) {
     try {
-      const chRes = await fetch(`${PIPED_API_BASE}/channel/${encodeURIComponent(channelId)}`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (chRes.ok) {
-        const chData = (await chRes.json()) as {
-          avatarUrl?: string;
-          subscriberCount?: number;
-          description?: string;
-          relatedStreams?: PipedItem[];
-        };
+      const chData = await racePipedJson<{
+        avatarUrl?: string;
+        subscriberCount?: number;
+        description?: string;
+        relatedStreams?: PipedItem[];
+      }>(`/channel/${encodeURIComponent(channelId)}`, 6000).then((r) => r.data);
+      {
         if (!avatar && chData.avatarUrl) avatar = chData.avatarUrl;
         if (!subscriberCountText && typeof chData.subscriberCount === 'number' && chData.subscriberCount > 0) {
           subscriberCountText = `${formatViews(chData.subscriberCount).replace(' views', '')} subscribers`;

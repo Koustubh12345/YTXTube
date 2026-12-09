@@ -84,7 +84,7 @@ export default function App() {
   const [loadingFeed, setLoadingFeed] = useState(true);
   const [loadingMoreFeed, setLoadingMoreFeed] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
-  const feedRefreshNonceRef = useRef(0);
+  const feedRefreshNonceRef = useRef(Math.floor(Math.random() * 100000));
   const feedPageRef = useRef(0);
   const loadingMoreFeedRef = useRef(false);
   const needsPersonalizedRefreshRef = useRef(false);
@@ -138,6 +138,15 @@ export default function App() {
     void recordOrFetchTotalVisits().then((count) => {
       if (count !== null) setTotalVisits(count);
     });
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void fetchLiveTotalVisits().then((count) => {
+        if (count !== null) setTotalVisits(count);
+      });
+    }, 15000);
+    return () => window.clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -237,7 +246,7 @@ export default function App() {
         });
         setFeedVideos(items);
 
-        items.slice(0, 2).forEach((v) => {
+        items.slice(0, 4).forEach((v) => {
           if (v.id) prefetchAdFreeStream(v.id, 360);
         });
       } catch (err) {

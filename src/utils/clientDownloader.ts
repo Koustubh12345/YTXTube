@@ -1,3 +1,5 @@
+import { racePipedJson } from './pipedInstances';
+
 const SAVETUBE_KEY_HEX = 'C5D58EF67A7584E4A29F6C35BBC4EB12';
 
 function hexToBytes(hex: string): Uint8Array {
@@ -211,15 +213,11 @@ async function tryPipedProxyStream(
   isAudio: boolean
 ): Promise<ClientDownloadResult | null> {
   try {
-    const res = await fetch(`https://api.piped.private.coffee/streams/${encodeURIComponent(videoId)}`, {
-      signal: AbortSignal.timeout(5500),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
+    const data = await racePipedJson<{
       title?: string;
       videoStreams?: Array<{ url?: string; quality?: string; videoOnly?: boolean; mimeType?: string }>;
       audioStreams?: Array<{ url?: string; quality?: string; mimeType?: string }>;
-    };
+    }>(`/streams/${encodeURIComponent(videoId)}`, 5500).then((r) => r.data);
 
     if (isAudio) {
       const audio = (data.audioStreams || []).find(
@@ -262,6 +260,33 @@ function getCachedAnyVideoStream(videoId: string): ClientDownloadResult | null {
   return null;
 }
 
+function firstResolved<T>(promises: Array<Promise<T | null>>): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    let remaining = promises.length;
+    let done = false;
+    if (remaining === 0) {
+      resolve(null);
+      return;
+    }
+    promises.forEach((p) => {
+      p.then((v) => {
+        if (done) return;
+        if (v) {
+          done = true;
+          resolve(v);
+          return;
+        }
+        remaining -= 1;
+        if (remaining === 0) resolve(null);
+      }).catch(() => {
+        if (done) return;
+        remaining -= 1;
+        if (remaining === 0) resolve(null);
+      });
+    });
+  });
+}
+
 export async function resolveInstantAdFreeStream(
   videoId: string,
   options: {
@@ -287,27 +312,36 @@ export async function resolveInstantAdFreeStream(
     return cachedAny;
   }
 
-  const info = await fetchSaveTubeMediaInfo(videoId, false);
-  if (!info) {
-    const piped = await tryPipedProxyStream(videoId, false);
-    if (piped) {
-      resolvedCache.set(`${videoId}:360`, { result: piped, expiresAt: Date.now() + 25 * 60 * 1000 });
-    }
-    return piped;
-  }
-
   const isLongVideo = (options.durationSec || 0) > 600;
   const targetHd = String(Math.min(1080, Math.max(480, options.preferredHeight || 720)));
+  const hdHolder: { promise: Promise<ClientDownloadResult | null> } = {
+    promise: Promise.resolve(null),
+  };
 
-  const fastPromise = requestSaveTubeQuality(info, false, '360', 10000).then((res) => {
+  const pipedPromise = tryPipedProxyStream(videoId, false).then((res) => {
     if (res) {
       resolvedCache.set(`${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
     }
     return res;
   });
 
-  const hdPromise = requestSaveTubeQuality(info, false, targetHd, isLongVideo ? 20000 : 14000).then(
-    (res) => {
+  const savetubePromise = (async (): Promise<ClientDownloadResult | null> => {
+    const info = await fetchSaveTubeMediaInfo(videoId, false);
+    if (!info) return null;
+
+    const fastPromise = requestSaveTubeQuality(info, false, '360', 10000).then((res) => {
+      if (res) {
+        resolvedCache.set(`${videoId}:360`, { result: res, expiresAt: Date.now() + 25 * 60 * 1000 });
+      }
+      return res;
+    });
+
+    hdHolder.promise = requestSaveTubeQuality(
+      info,
+      false,
+      targetHd,
+      isLongVideo ? 20000 : 14000
+    ).then((res) => {
       if (res) {
         resolvedCache.set(`${videoId}:${targetHd}`, {
           result: res,
@@ -315,43 +349,24 @@ export async function resolveInstantAdFreeStream(
         });
       }
       return res;
-    }
-  );
+    });
 
-  const firstWinner = await new Promise<ClientDownloadResult | null>((resolve) => {
-    let settled = false;
-    let remaining = 2;
+    return firstResolved([fastPromise, hdHolder.promise]);
+  })();
 
-    const handle = (res: ClientDownloadResult | null) => {
-      remaining -= 1;
-      if (!settled && res) {
-        settled = true;
-        resolve(res);
-      } else if (!settled && remaining === 0) {
-        resolve(null);
-      }
-    };
-
-    fastPromise.then(handle).catch(() => handle(null));
-    hdPromise.then(handle).catch(() => handle(null));
-  });
+  const firstWinner = await firstResolved([pipedPromise, savetubePromise]);
 
   if (firstWinner) {
-
     if (firstWinner.qualityLabel === '360p' && options.onHdUpgrade) {
-      void hdPromise.then((hd) => {
-        if (hd && hd.downloadUrl !== firstWinner.downloadUrl) {
-          options.onHdUpgrade?.(hd);
-        }
-      });
+      void savetubePromise
+        .then(() => hdHolder.promise)
+        .then((hd) => {
+          if (hd && hd.downloadUrl !== firstWinner.downloadUrl) {
+            options.onHdUpgrade?.(hd);
+          }
+        });
     }
     return firstWinner;
-  }
-
-  const piped = await tryPipedProxyStream(videoId, false);
-  if (piped) {
-    resolvedCache.set(`${videoId}:360`, { result: piped, expiresAt: Date.now() + 25 * 60 * 1000 });
-    return piped;
   }
 
   const freshInfo = await fetchSaveTubeMediaInfo(videoId, true);
