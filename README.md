@@ -42,6 +42,28 @@ Web app to watch YouTube videos without ads or sponsors, playing videos at highe
 
 [**🌐 Open YTXTube Web App**](https://koustubh12345.github.io/YTXTube/)
 
+### Web App Screenshots
+
+**Home**
+
+![YTXTube Web - Home](docs/screenshots/web/web-home.jpg)
+
+**YT Music**
+
+![YTXTube Web - YT Music](docs/screenshots/web/web-music.jpg)
+
+**Playing a Video**
+
+![YTXTube Web - Playing a Video](docs/screenshots/web/web-watch.jpg)
+
+**Download**
+
+![YTXTube Web - Download](docs/screenshots/web/web-download.jpg)
+
+**Shorts**
+
+![YTXTube Web - Shorts](docs/screenshots/web/web-shorts.jpg)
+
 ---
 
 ## Download
