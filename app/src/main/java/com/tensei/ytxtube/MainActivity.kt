@@ -101,6 +101,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -275,6 +278,7 @@ private val NavWidth = 368.dp
 private val NavLift = 10.dp
 private val MiniWidth = 368.dp
 private val MiniGap = 8.dp
+private val TvRailReserve = 92.dp
 
 @Composable
 fun YtxTubeApp() {
@@ -396,6 +400,8 @@ fun YtxTubeApp() {
         if (WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding() > 0.dp) 10.dp else 0.dp
 
     val navTop = stackBottom + NavLift + NavHeight
+    // TV has no bottom bar, so the mini player sits at the bottom edge inside the content area.
+    val miniInset = if (TvMode.isTv) 0.dp else navTop
     var optionsFor by remember { mutableStateOf<VideoItem?>(null) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(downloadNotice) {
@@ -408,7 +414,7 @@ fun YtxTubeApp() {
 
     val contentPadding = if (TvMode.isTv) {
         // TV navigates from a right-side rail instead of the bottom bar.
-        PaddingValues(end = 92.dp, bottom = (if (hasMini) MiniHeight + MiniGap else 0.dp) + 24.dp)
+        PaddingValues(bottom = (if (hasMini) MiniHeight + MiniGap else 0.dp) + 24.dp)
     } else {
         PaddingValues(
             bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 16.dp,
@@ -420,6 +426,8 @@ fun YtxTubeApp() {
     val mainActivity = activity as? MainActivity
     val orientation = rememberOrientationController(activity)
     val playerOpen = player.current != null && player.expanded
+    // TV: player closed → nothing focused; ask the card that opened it to take focus back.
+    LaunchedEffect(player.current == null) { if (TvMode.isTv && player.current == null) TvFocusMemory.restoreTick++ }
 
     orientation.Bind(playerOpen && !AudioOnly.enabled && !player.isMusicMode)
     val pip = remember(activity) { PipController(activity as ComponentActivity) }
@@ -492,12 +500,6 @@ fun YtxTubeApp() {
     // or open another video.
     var autoFullscreenSuppressed by remember { mutableStateOf(false) }
     LaunchedEffect(player.current?.id) { autoFullscreenSuppressed = false }
-    // TV: a video opens straight into the fullscreen player, like YouTube
-    // TV. The inline expanded player never received D-pad focus on TV, so
-    // opening a video from Home looked like nothing played.
-    LaunchedEffect(player.current?.id, playerOpen) {
-        if (TvMode.isTv && playerOpen && !player.isMusicMode) player.fullscreen = true
-    }
     val showFullscreen = if (pip.active) fullscreenBeforePip.value
         else if (isTabletOrTv) (playerOpen && (player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
         else (playerOpen && ((landscape && !autoFullscreenSuppressed) || player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
@@ -508,9 +510,7 @@ fun YtxTubeApp() {
     fun exitFullscreen() {
         player.portraitFullscreen = false
         player.fullscreen = false
-        // TV has no inline player page to fall back to — leaving the
-        // fullscreen player closes it and returns to browsing.
-        player.expanded = !TvMode.isTv
+        player.expanded = true
         if (landscape) autoFullscreenSuppressed = true
         orientation.exitFullscreen()
     }
@@ -536,7 +536,8 @@ fun YtxTubeApp() {
     }
 
     BackHandler(enabled = showFullscreen) { exitFullscreen() }
-    BackHandler(enabled = !showFullscreen && player.expanded) { player.expanded = false }
+    // TV: no touch to dismiss the mini player, so Back stops playback instead of minimising.
+    BackHandler(enabled = !showFullscreen && player.expanded) { if (TvMode.isTv && !player.isMusicMode) player.close() else player.expanded = false }
     BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
     BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions) {
@@ -559,6 +560,12 @@ fun YtxTubeApp() {
     }
     BackHandler(enabled = updateState.visible) { updateState.dismiss() }
 
+    // TV: the feed scrolls forever, so D-pad Down never reaches the nav bar. Back jumps to it first.
+    var navFocused by remember { mutableStateOf(false) }
+    val tvBackToNav = TvMode.isTv && !navFocused && !player.expanded && !openSettings && !openAllSubscriptions &&
+        openPlaylist == null && openChannel == null && !openSearch && !signingIn && !showFullscreen &&
+        shortsEntry == null && !updateState.visible
+
     val canHandleRootBack = !player.expanded && !openSettings && !openAllSubscriptions &&
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
         !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
@@ -575,6 +582,8 @@ fun YtxTubeApp() {
             activity.moveTaskToBack(true)
         }
     }
+    // Registered last so it wins over the tab/root handlers above.
+    BackHandler(enabled = tvBackToNav) { runCatching { tvBarFocus.requestFocus() } }
 
     val density = LocalDensity.current
 
@@ -588,7 +597,30 @@ fun YtxTubeApp() {
         derivedStateOf { player.current != null && (player.expanded || morph.dragging || morph.progress.isRunning || morph.progress.value > 0f) }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(c.surface)) {
+    val selectTab: (Tab) -> Unit = { selected ->
+        when {
+
+            selected == tab && openSearch -> openSearch = false
+            selected == tab && openChannel != null -> openChannel = null
+            selected == tab && openPlaylist != null -> openPlaylist = null
+            selected == tab && openAllSubscriptions -> openAllSubscriptions = false
+            selected == tab -> scrollToTop[selected] = (scrollToTop[selected] ?: 0) + 1
+            else -> {
+                openPlaylist = null
+                openChannel = null
+                openAllSubscriptions = false
+                openSearch = false
+                tab = selected
+            }
+        }
+    }
+
+
+    val showBottomBar = !openSettings && shortsEntry == null && !pip.active && (tab != Tab.Shorts || !isShortsCommentsOpen)
+    // TV: the rail and its reserved strip go away while the player or sign-in is open.
+    val showTvRail = TvMode.isTv && showBottomBar && !playerOpen && !signingIn
+    Box(Modifier.fillMaxSize().background(c.surface)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(end = if (showTvRail) TvRailReserve else 0.dp)) {
 
         val stageAspect = player.stageAspect
         val stageTopPx = with(density) {
@@ -599,7 +631,7 @@ fun YtxTubeApp() {
             with(density) {
                 val w = constraints.maxWidth.toFloat()
                 val h = constraints.maxHeight.toFloat()
-                val miniBottom = h - (navTop + MiniGap).toPx()
+                val miniBottom = h - (miniInset + MiniGap).toPx()
                 val side = StageSideGap.toPx()
                 val stageTop = stageTopPx
                 val stage = Rect(side, stageTop, w - side, stageTop + (w - 2 * side) / stageAspect)
@@ -671,6 +703,8 @@ fun YtxTubeApp() {
             targetState = tab,
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                // TV: end pages above the nav bar's bottom edge, else D-pad Up from the nav skips them.
+                .padding(bottom = if (TvMode.isTv) 32.dp + (if (hasMini) 120.dp else 0.dp) else 0.dp)
                 .widthIn(max = if (TvMode.isTv) 1280.dp else Dp.Unspecified)
                 .fillMaxHeight(),
             transitionSpec = {
@@ -750,6 +784,7 @@ fun YtxTubeApp() {
 
         AnimatedVisibility(
             visible = openPlaylist != null,
+            modifier = Modifier.tvFocusOnShow(), // TV: the item that opened this page is gone; focus would be lost
             enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
             exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
         ) {
@@ -771,6 +806,7 @@ fun YtxTubeApp() {
 
         AnimatedVisibility(
             visible = openAllSubscriptions,
+            modifier = Modifier.tvFocusOnShow(), // TV: the item that opened this page is gone; focus would be lost
             enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
             exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
         ) {
@@ -784,6 +820,7 @@ fun YtxTubeApp() {
 
         AnimatedVisibility(
             visible = openChannel != null,
+            modifier = Modifier.tvFocusOnShow(), // TV: the item that opened this page is gone; focus would be lost
             enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
             exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
         ) {
@@ -805,6 +842,7 @@ fun YtxTubeApp() {
 
         AnimatedVisibility(
             visible = openSettings,
+            modifier = Modifier.tvFocusOnShow(), // TV: the item that opened this page is gone; focus would be lost
             enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
             exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
         ) {
@@ -845,7 +883,7 @@ fun YtxTubeApp() {
                     backdrop = pageBackdrop,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
+                        .padding(start = 16.dp, end = 16.dp, bottom = miniInset + MiniGap)
                         .widthIn(max = MiniWidth)
                         .graphicsLayer {
                             translationY = dismiss.value
@@ -887,7 +925,7 @@ fun YtxTubeApp() {
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset { IntOffset(miniOffsetX.roundToInt(), miniOffsetY.roundToInt()) }
-                        .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
+                        .padding(start = 16.dp, end = 16.dp, bottom = miniInset + MiniGap)
                         .widthIn(max = 200.dp)
                         .pointerInput(Unit) {
                             detectDragGestures { change, dragAmount ->
@@ -908,40 +946,8 @@ fun YtxTubeApp() {
             }
         }
 
-        val selectTab: (Tab) -> Unit = { selected ->
-            when {
-
-                selected == tab && openSearch -> openSearch = false
-                selected == tab && openChannel != null -> openChannel = null
-                selected == tab && openPlaylist != null -> openPlaylist = null
-                selected == tab && openAllSubscriptions -> openAllSubscriptions = false
-                selected == tab -> scrollToTop[selected] = (scrollToTop[selected] ?: 0) + 1
-                else -> {
-                    openPlaylist = null
-                    openChannel = null
-                    openAllSubscriptions = false
-                    openSearch = false
-                    tab = selected
-                }
-            }
-        }
-
-
-        val showBottomBar = !openSettings && shortsEntry == null && !pip.active && (tab != Tab.Shorts || !isShortsCommentsOpen)
         // TV gets a YouTube-TV-style side rail (right edge) instead of the
         // bottom bar; phones/tablets keep the liquid bottom bar as-is.
-        if (TvMode.isTv && showBottomBar) {
-            val railTabs = Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled }
-            TvSideRail(
-                tabs = railTabs,
-                selected = tab,
-                focusRequester = tvBarFocus,
-                onSelect = { selectTab(it) },
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 10.dp),
-            )
-        }
         AnimatedVisibility(
             visible = showBottomBar && !TvMode.isTv,
             enter = slideInVertically(tween(260, easing = Motion.Emphasized)) { it } + fadeIn(tween(160)),
@@ -1131,6 +1137,20 @@ fun YtxTubeApp() {
 
         UpdateOverlay(updateState, pageBackdrop)
         }
+    }
+    // TV: the rail owns its own strip (content is padded by TvRailReserve), so it never covers content.
+    if (showTvRail) {
+        TvSideRail(
+            tabs = Tab.entries.filter { it != Tab.Shorts || ShortsSuggestionSettings.enabled },
+            selected = tab,
+            focusRequester = tvBarFocus,
+            onSelect = { selectTab(it) },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp)
+                .onFocusChanged { navFocused = it.hasFocus },
+        )
+    }
     }
 }
 

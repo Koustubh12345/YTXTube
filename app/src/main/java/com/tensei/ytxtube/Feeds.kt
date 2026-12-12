@@ -221,6 +221,20 @@ fun rememberScrollToTop(signal: Int): LazyListState {
 }
 
 
+/** Video cards for a LazyColumn. TV is ~960dp wide, where one full-width card fills the screen, so 3 per row. */
+fun LazyListScope.videoCards(videos: List<VideoItem>, onOpen: (VideoItem) -> Unit, animate: Boolean = true) {
+    if (TvMode.isTv) {
+        items(videos.chunked(3), key = { "tvrow-" + it.first().id }) { row ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { video -> VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.weight(1f)) }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    } else items(videos, key = { it.id }) { video ->
+        VideoCard(video, onClick = { onOpen(video) }, modifier = if (animate) Modifier.animateItem() else Modifier)
+    }
+}
+
 @Composable
 fun FeedList(
     feed: FeedState,
@@ -265,30 +279,10 @@ fun FeedList(
         // videos; mirror that instead of mixing Shorts in as video cards.
         val shelfAt = if (shortsShelf.isNotEmpty()) minOf(4, listVideos.size) else -1
         if (shelfAt >= 0) {
-            items(listVideos.take(shelfAt), key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
+            videoCards(listVideos.take(shelfAt), onOpen)
             item(key = "shorts_shelf") { ShortsShelf(shortsShelf, onOpenShort) }
-            items(listVideos.drop(shelfAt), key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        } else {
-            items(listVideos, key = { it.id }) { video ->
-                VideoCard(
-                    video,
-                    onClick = { onOpen(video) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        }
+            videoCards(listVideos.drop(shelfAt), onOpen)
+        } else videoCards(listVideos, onOpen)
         when {
 
 
