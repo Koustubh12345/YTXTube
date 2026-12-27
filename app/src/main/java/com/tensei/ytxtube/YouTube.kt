@@ -885,16 +885,6 @@ object StreamSelection {
             tracks.firstOrNull { it.key == wanted }?.let { return it.stream }
             // Preferences written by the old key format carried the itag as a suffix.
             tracks.firstOrNull { wanted.startsWith(it.key) }?.let { return it.stream }
-        } else {
-            // No explicit pick (#39): if YouTube offers an auto-dub in the
-            // app's own language, prefer it over the original — that's what
-            // the reporter asked for (e.g. Vietnamese UI → Vietnamese dub).
-            val lang = LanguageSettings.effectiveLanguageCode()
-            tracks.firstOrNull {
-                !it.isOriginal &&
-                    it.stream.audioTrackType == AudioTrackType.DUBBED &&
-                    it.stream.audioLocale?.language?.substringBefore('-') == lang
-            }?.let { return it.stream }
         }
         return tracks.firstOrNull { it.isOriginal }?.stream ?: tracks.first().stream
     }

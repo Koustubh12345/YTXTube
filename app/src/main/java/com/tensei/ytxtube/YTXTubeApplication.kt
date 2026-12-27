@@ -44,6 +44,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         CaptionPreference.init(this)
         VideoGestureSettings.init(this)
         PlayerControlSettings.init(this)
+        PlaybackPresets.init(this)
         PipSettings.init(this)
         MiniPlayerSettings.init(this)
         ShortsSuggestionSettings.init(this)

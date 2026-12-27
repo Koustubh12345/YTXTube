@@ -137,6 +137,9 @@ class PlaybackService : MediaLibraryService() {
         player.addListener(SpeedKeeper(player))
 
 
+        player.repeatMode = if (PlaybackPresets.loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.shuffleModeEnabled = PlaybackPresets.shuffleEnabled
+
         if (AudioOnly.enabled) {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)

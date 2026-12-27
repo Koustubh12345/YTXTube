@@ -67,21 +67,25 @@ class PlayerState(private val scope: CoroutineScope) {
 
     var speed by mutableFloatStateOf(1f)
         private set
-    var loopEnabled by mutableStateOf(false)
+    var loopEnabled by mutableStateOf(PlaybackPresets.loopEnabled)
         private set
-    var shuffleEnabled by mutableStateOf(false)
+    var shuffleEnabled by mutableStateOf(PlaybackPresets.shuffleEnabled)
         private set
     var isMusicMode by mutableStateOf(false)
-    var autoPlayEnabled by mutableStateOf(true)
+    var autoPlayEnabled by mutableStateOf(PlaybackPresets.autoPlayEnabled)
         private set
     var videoZoom by mutableFloatStateOf(1f)
 
     /** Fit / Zoom-to-fill / Stretch (#47: stretch was requested alongside zoom). */
-    var aspectMode by mutableStateOf(VideoAspectMode.FIT)
+    var aspectMode by mutableStateOf(PlaybackPresets.aspectMode)
 
     val zoomToFill: Boolean get() = aspectMode == VideoAspectMode.FILL
 
-    fun resetZoom() { videoZoom = 1f; aspectMode = VideoAspectMode.FIT }
+    fun resetZoom() {
+        videoZoom = 1f
+        aspectMode = VideoAspectMode.FIT
+        PlaybackPresets.saveAspectMode(aspectMode)
+    }
 
     fun toggleZoomToFill() {
         aspectMode = when (aspectMode) {
@@ -89,6 +93,7 @@ class PlayerState(private val scope: CoroutineScope) {
             VideoAspectMode.FILL -> VideoAspectMode.STRETCH
             VideoAspectMode.STRETCH -> VideoAspectMode.FIT
         }
+        PlaybackPresets.saveAspectMode(aspectMode)
         actionMessage = when (aspectMode) {
             VideoAspectMode.FILL -> "Zoomed to fill screen"
             VideoAspectMode.STRETCH -> "Stretched to fill screen"
@@ -98,6 +103,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun toggleAutoPlay() {
         autoPlayEnabled = !autoPlayEnabled
+        PlaybackPresets.setAutoPlay(autoPlayEnabled)
         actionMessage = if (autoPlayEnabled) "Autoplay on" else "Autoplay off"
     }
 
@@ -158,6 +164,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val next = !player.shuffleModeEnabled
         player.shuffleModeEnabled = next
         shuffleEnabled = next
+        PlaybackPresets.setShuffle(shuffleEnabled)
         actionMessage = if (shuffleEnabled) "Shuffle on" else "Shuffle off"
     }
 
@@ -188,6 +195,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val next = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
         player.repeatMode = next
         loopEnabled = next == Player.REPEAT_MODE_ONE
+        PlaybackPresets.setLoop(loopEnabled)
         actionMessage = if (loopEnabled) "Loop on" else "Loop off"
     }
     var speedPanelOpen by mutableStateOf(false)
@@ -1023,6 +1031,11 @@ class PlayerState(private val scope: CoroutineScope) {
 
 
     internal fun onConnected() {
+        controller?.let { p ->
+            val desiredRepeat = if (PlaybackPresets.loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            if (p.repeatMode != desiredRepeat) p.repeatMode = desiredRepeat
+            if (p.shuffleModeEnabled != PlaybackPresets.shuffleEnabled) p.shuffleModeEnabled = PlaybackPresets.shuffleEnabled
+        }
         syncFromPlayer()
         applyVideoTrack()
         controller?.videoSize?.let(::takeVideoSize)
@@ -1059,6 +1072,7 @@ class PlayerState(private val scope: CoroutineScope) {
         durationMs = player.duration.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
         speed = player.playbackParameters.speed
         loopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
+        shuffleEnabled = player.shuffleModeEnabled
 
         if (selectedSubtitleLanguage != null && activeCues.isNotEmpty()) {
             val pos = positionMs
