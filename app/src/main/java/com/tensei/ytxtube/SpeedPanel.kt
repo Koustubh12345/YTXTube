@@ -107,8 +107,7 @@ fun SpeedButton(state: PlayerState) {
             .background(bg, ModeButtonShape),
         contentAlignment = Alignment.Center,
     ) {
-        if (normal) Icon(Icons.Rounded.Speed, "Playback speed", tint = ink, modifier = Modifier.size(18.dp))
-        else Text(PlaybackSpeed.label(state.speed) + "×", color = ink, fontSize = 12.5.sp, fontWeight = FontWeight.Black)
+        Text(PlaybackSpeed.label(state.speed) + "×", color = ink, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
     }
 }
 

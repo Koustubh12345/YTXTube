@@ -427,7 +427,13 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
         io.execute {
             val started = runCatching { InnerTube.startWatch(id) }
                 .onFailure { Log.w("YTXTube", "watch start for $id", it) }.getOrNull()
-            main.post { if (videoId == id) session = started }
+            main.post {
+                if (videoId == id) {
+                    session = started
+                    if (started != null && player.isPlaying && stretchFrom == null) startStretch()
+                    else if (started != null && starts.isNotEmpty()) send(playing = player.isPlaying, final = false)
+                }
+            }
         }
     }
 
@@ -489,21 +495,22 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
 
     private fun send(playing: Boolean, final: Boolean) {
         val s = session ?: return
-        if (starts.isEmpty() && !final) return
+        if (starts.isEmpty() && (!final || pings == 0)) return
         pings++
         val position = player.currentPosition / 1000.0
+        val durationSec = (player.duration.takeIf { it > 0 } ?: 0L) / 1000.0
         val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
         val st = starts.toList()
         val et = ends.toList()
         starts.clear(); ends.clear()
         io.execute {
-            runCatching { InnerTube.pingWatchtime(s, position, st, et, playing, elapsed, final) }
+            runCatching { InnerTube.pingWatchtime(s, position, st, et, playing, elapsed, final, durationSec) }
                 .onFailure { Log.w("YTXTube", "watch time for ${s.videoId}", it) }
         }
     }
 
     private companion object {
-        val PING_DELAYS_MS = longArrayOf(10_000, 10_000, 10_000, 40_000).toList()
+        val PING_DELAYS_MS = longArrayOf(3_000, 10_000, 10_000, 40_000).toList()
     }
 }
 

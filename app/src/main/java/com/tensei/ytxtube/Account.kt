@@ -2089,63 +2089,96 @@ object InnerTube {
 
     class WatchSession(val videoId: String, val watchtimeUrl: String, val cpn: String)
 
-    
-
-
-
-
     fun startWatch(videoId: String): WatchSession? {
-        val tracking = post("player", JSONObject().put("videoId", videoId)).optJSONObject("playbackTracking") ?: return null
+        val body = JSONObject()
+            .put("videoId", videoId)
+            .put("playbackContext", JSONObject().put("contentPlaybackContext", JSONObject().put("html5Preference", "HTML5_PREF_WANTS")))
+            .put("contentCheckOk", true)
+            .put("racyCheckOk", true)
+        val tracking = post("player", body).optJSONObject("playbackTracking") ?: return null
         val cpn = (1..16).map { CPN_ALPHABET[Random.nextInt(CPN_ALPHABET.length)] }.joinToString("")
+        val lang = LanguageSettings.effectiveLanguageCode()
+        val country = LanguageSettings.effectiveCountryCode()
         tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifBlank { null }?.let { base ->
-            ping(base, "ver=2&cpn=$cpn")
+            val q = "ver=2&cpn=$cpn&cmt=0.000&rt=0.000&rtn=0.000&state=playing&c=WEB&cver=${Account.clientVersion()}&hl=$lang&cr=$country"
+            runCatching { ping(base, q, videoId) }
         }
         val watchtime = tracking.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.ifBlank { null } ?: return null
         return WatchSession(videoId, watchtime, cpn)
     }
 
-    
-
-
-
-
-
-    fun pingWatchtime(session: WatchSession, positionSec: Double, starts: List<Double>, ends: List<Double>, playing: Boolean, elapsedSec: Double, final: Boolean) {
+    fun pingWatchtime(
+        session: WatchSession,
+        positionSec: Double,
+        starts: List<Double>,
+        ends: List<Double>,
+        playing: Boolean,
+        elapsedSec: Double,
+        final: Boolean,
+        durationSec: Double = 0.0,
+    ) {
         fun f(x: Double) = String.format(java.util.Locale.US, "%.3f", x)
         val rt = f(elapsedSec)
+        val lang = LanguageSettings.effectiveLanguageCode()
+        val country = LanguageSettings.effectiveCountryCode()
         val query = buildString {
             append("ver=2&cpn=").append(session.cpn)
             append("&cmt=").append(f(positionSec))
-            append("&st=").append(starts.joinToString(",") { f(it) })
-            append("&et=").append(ends.joinToString(",") { f(it) })
+            if (starts.isNotEmpty() && starts.size == ends.size) {
+                append("&st=").append(starts.joinToString(",") { f(it) })
+                append("&et=").append(ends.joinToString(",") { f(it) })
+            }
+            if (durationSec > 0.0) append("&len=").append(f(durationSec))
             append("&state=").append(if (playing) "playing" else "paused")
             append("&rt=").append(rt).append("&rtn=").append(rt).append("&rti=").append(elapsedSec.toInt())
             append("&lact=").append(Random.nextInt(800, 4000))
-            append("&volume=100&muted=0&fs=0&hl=en_US&cr=US&c=WEB&cver=").append(Account.clientVersion())
+            append("&volume=100&muted=0&fs=0&hl=").append(lang).append("&cr=").append(country)
+            append("&c=WEB&cver=").append(Account.clientVersion())
             if (final) append("&final=1")
         }
-        ping(session.watchtimeUrl, query)
+        ping(session.watchtimeUrl, query, session.videoId)
     }
 
-    private fun ping(base: String, query: String) {
-        // The watchtime ping is what WRITES history server-side (#54). It
-        // used to go out with cookies only — no Authorization header — so
-        // YouTube could accept it (204) without attributing it to the
-        // account. Send the same auth headers as a normal InnerTube call.
-        val request = Request.Builder().url(base + (if ('?' in base) "&" else "?") + query)
-            .header("User-Agent", Net.USER_AGENT)
-            .header("Cookie", Account.cookieHeader())
-            .header("Referer", Account.ORIGIN + "/")
-            .apply {
-                Account.authorization()?.let { header("Authorization", it) }
-                header("X-Goog-AuthUser", "0")
-                Account.activePageId?.let { header("X-Goog-PageId", it) }
-                Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }
+    private fun ping(base: String, query: String, videoId: String? = null) {
+        // The playback/watchtime pings are what WRITE history server-side (#54).
+        // Send the exact same auth, Origin, X-Origin, and client headers as a
+        // normal InnerTube request so YouTube validates SAPISIDHASH on
+        // s.youtube.com and attributes the watch to the signed-in account.
+        val lang = LanguageSettings.effectiveLanguageCode()
+        val country = LanguageSettings.effectiveCountryCode()
+        val prefCookie = "PREF=hl=$lang&gl=$country"
+        val referer = if (!videoId.isNullOrBlank()) "${Account.ORIGIN}/watch?v=$videoId" else "${Account.ORIGIN}/"
+        var refreshed = false
+        while (true) {
+            val cookies = Account.cookieHeader()
+            val cookieVal = if (cookies.isNotBlank()) "$cookies; $prefCookie" else prefCookie
+            val request = Request.Builder().url(base + (if ('?' in base) "&" else "?") + query)
+                .header("User-Agent", Net.USER_AGENT)
+                .header("Accept-Language", "$lang-$country,$lang;q=0.9,en-US;q=0.8,en;q=0.7")
+                .header("Cookie", cookieVal)
+                .header("Origin", Account.ORIGIN)
+                .header("X-Origin", Account.ORIGIN)
+                .header("Referer", referer)
+                .header("X-Youtube-Client-Name", "1")
+                .header("X-Youtube-Client-Version", Account.clientVersion())
+                .apply {
+                    Account.authorization()?.let { header("Authorization", it) }
+                    header("X-Goog-AuthUser", "0")
+                    Account.activePageId?.let { header("X-Goog-PageId", it) }
+                    Account.visitorData()?.let { header("X-Goog-Visitor-Id", it) }
+                }
+                .build()
+            val ok = Net.client.newCall(request).execute().use { r ->
+                Account.absorbSetCookies(r.headers("Set-Cookie"))
+                when {
+                    (r.code == 401 || r.code == 403) && !refreshed -> false
+                    !r.isSuccessful -> throw IOException("stats ping ${r.code}")
+                    else -> true
+                }
             }
-            .build()
-        Net.client.newCall(request).execute().use { r ->
-            Account.absorbSetCookies(r.headers("Set-Cookie"))
-            if (!r.isSuccessful) throw IOException("stats ping ${r.code}")
+            if (ok) return
+            refreshed = true
+            Account.refreshConfigIfStale(force = true)
         }
     }
 

@@ -739,25 +739,63 @@ fun VideoContent(
                             Spacer(Modifier.width(6.dp))
                         }
                         if (PlayerControlSettings.showQuickControls) {
-                            GlassButton(
-                                Icons.Rounded.Speed,
-                                "Playback speed",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
-                                backdrop = videoBackdrop,
-                            ) { touched(); state.sheet = PlayerSheet.Speed }
-                            Spacer(Modifier.width(4.dp))
-                            GlassButton(
-                                Icons.Rounded.HighQuality,
-                                "Quality",
-                                enabled,
-                                size = 34.dp,
-                                iconSize = 20.dp,
-                                tinted = false,
-                                backdrop = videoBackdrop,
-                            ) { touched(); state.sheet = PlayerSheet.Quality }
+                            val speedLabel = PlaybackSpeed.label(state.speed) + "×"
+                            val speedActive = !PlaybackSpeed.isNormal(state.speed)
+                            val resolvedHeight = QualityPreference.height
+                                ?: state.decodedHeight
+                                ?: state.details?.quality?.filter { it.isDigit() }?.toIntOrNull()
+                            val qualityLabel = when {
+                                resolvedHeight == null -> "Auto"
+                                resolvedHeight >= 2160 -> "4K"
+                                resolvedHeight >= 1440 -> "2K"
+                                else -> "${resolvedHeight}p"
+                            }
+                            val qualityActive = QualityPreference.height != null
+                            Box(
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (speedActive) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.36f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (speedActive) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable(enabled = enabled) { touched(); state.sheet = PlayerSheet.Speed }
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = speedLabel,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (qualityActive) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.36f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (qualityActive) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable(enabled = enabled) { touched(); state.sheet = PlayerSheet.Quality }
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = qualityLabel,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                )
+                            }
                             Spacer(Modifier.width(4.dp))
                         }
                         // Clear air before the fullscreen toggle so it
