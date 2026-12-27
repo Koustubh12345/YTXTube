@@ -197,7 +197,7 @@ class LibraryData(scope: CoroutineScope) {
         } else if (id == "DL") {
             FeedPage(emptyList(), null)
         } else {
-            InnerTube.playlist(id, it)
+            loadPlaylistPage(id, it)
         }
     }
 
@@ -391,4 +391,23 @@ fun ShortsShelf(shorts: List<VideoItem>, onOpenShort: (VideoItem) -> Unit) {
             }
         }
     }
+}
+
+
+/**
+ * One page of a YouTube playlist. Signed in, the account route is used (it
+ * also reaches private lists like Watch later); signed out, or if that
+ * fails, the playlist is read as a public one.
+ */
+suspend fun loadPlaylistPage(id: String, next: String?): FeedPage {
+    val isPublicToken = next != null && next.startsWith("pp")
+    val privateList = id == "WL" || id == "LL"
+    if (!isPublicToken && Account.signedIn) {
+        val viaAccount = runCatching { InnerTube.playlist(id, next) }
+        viaAccount.getOrNull()?.let { return it }
+        if (privateList) throw viaAccount.exceptionOrNull() ?: IllegalStateException("Could not load")
+    } else if (privateList) {
+        throw IllegalStateException("You're signed out.")
+    }
+    return YouTube.publicPlaylist(id, next)
 }

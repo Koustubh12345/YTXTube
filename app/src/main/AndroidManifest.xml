@@ -84,7 +84,17 @@
                 <data android:scheme="vnd.youtube" />
             </intent-filter>
 
-            <!-- Sharing text/link from another app (e.g. WhatsApp, Browser, Telegram) -->
+        </activity>
+
+        <!-- Share sheet entry: a small download sheet over the app you shared
+             from. The main app does not open. -->
+        <activity
+            android:name=".ShareDownloadActivity"
+            android:exported="true"
+            android:label="Crystal Play download"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.YTXTube.Share">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

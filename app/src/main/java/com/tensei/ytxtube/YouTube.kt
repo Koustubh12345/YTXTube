@@ -206,6 +206,31 @@ object YouTube {
             .mapNotNull { it.toVideoItem() }
     }
 
+    private val publicPlaylistPages = java.util.concurrent.ConcurrentHashMap<String, Page>()
+    private val publicPlaylistCounter = java.util.concurrent.atomic.AtomicLong()
+
+    /** A public playlist read without any account (works when signed out). */
+    suspend fun publicPlaylist(id: String, next: String?): FeedPage = withContext(Dispatchers.IO) {
+        val url = "https://www.youtube.com/playlist?list=$id"
+        if (next.isNullOrBlank()) {
+            val info = org.schabi.newpipe.extractor.playlist.PlaylistInfo.getInfo(service, url)
+            val items = info.relatedItems.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }
+            FeedPage(items, rememberPage(info.nextPage))
+        } else {
+            val page = publicPlaylistPages[next] ?: return@withContext FeedPage(emptyList(), null)
+            val more = org.schabi.newpipe.extractor.playlist.PlaylistInfo.getMoreItems(service, url, page)
+            val items = more.items.filterIsInstance<StreamInfoItem>().mapNotNull { it.toVideoItem() }
+            FeedPage(items, rememberPage(more.nextPage))
+        }
+    }
+
+    private fun rememberPage(page: Page?): String? {
+        if (page == null) return null
+        val key = "pp" + publicPlaylistCounter.incrementAndGet()
+        publicPlaylistPages[key] = page
+        return key
+    }
+
     /** Playlists matching a search (first page only). */
     suspend fun searchPlaylists(query: String): List<PlaylistRef> = withContext(Dispatchers.IO) {
         val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.PLAYLISTS), "")

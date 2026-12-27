@@ -551,6 +551,10 @@ fun PlaylistDownloadSheet(feed: FeedState, onDismiss: () -> Unit) {
                 color = c.onSurfaceVariant,
                 fontSize = 12.5.sp,
             )
+            feed.error?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, color = c.error, fontSize = 12.5.sp)
+            }
             Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
