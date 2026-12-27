@@ -32,7 +32,14 @@ class ShareDownloadActivity : ComponentActivity() {
             finish()
             return
         }
-        setContent { YtxTubeTheme { ShareDownloadContent(target) { finish() } } }
+        Toast.makeText(this, "Crystal Play: reading the link…", Toast.LENGTH_SHORT).show()
+        setContent {
+            YtxTubeTheme {
+                androidx.compose.runtime.CompositionLocalProvider(LocalInlineSheet provides true) {
+                    ShareDownloadContent(target) { finish() }
+                }
+            }
+        }
     }
 }
 

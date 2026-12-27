@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -77,11 +79,7 @@ fun DownloadQualitySheet(video: VideoItem, onDownloadStarted: ((String) -> Unit)
             .onFailure { error = it.message ?: "Could not load the available qualities" }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.surfaceContainerLow,
-    ) {
+    AppSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -533,11 +531,7 @@ fun PlaylistDownloadSheet(feed: FeedState, onDismiss: () -> Unit) {
     val chosen = videos.filter { it.id !in unchecked }
     val stillLoading = feed.hasMore || feed.loading
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.surfaceContainerLow,
-    ) {
+    AppSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -642,5 +636,54 @@ fun PlaylistDownloadSheet(feed: FeedState, onDismiss: () -> Unit) {
                 Text("Download ${chosen.size} videos", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
         }
+    }
+}
+
+
+/** True when a sheet is drawn inside a see-through activity (the share popup). */
+val LocalInlineSheet = androidx.compose.runtime.compositionLocalOf { false }
+
+/**
+ * A bottom sheet. In the app it is the normal pop-up sheet; in the share
+ * popup it is drawn directly in the see-through activity, which is simpler
+ * and does not depend on a second window.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    if (LocalInlineSheet.current) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            androidx.compose.material3.Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                color = c.surfaceContainerLow,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            ) {
+                Column(Modifier.padding(top = 18.dp)) { content() }
+            }
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = c.surfaceContainerLow,
+        ) { content() }
     }
 }
