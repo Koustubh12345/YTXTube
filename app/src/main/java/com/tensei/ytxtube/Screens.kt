@@ -250,7 +250,7 @@ fun HomeScreen(
                 indicatorTop = top,
                 videos = filteredVideos,
                 filterScrollKey = activeFilter,
-                shortsShelf = if (activeFilter == HomeFilter.All) lib.home.shorts else emptyList(),
+                shortsShelf = emptyList(), // Shorts are hidden in Crystal Play
                 onOpenShort = onOpenShorts,
                 header = {
                     if (!signedIn) {

@@ -235,7 +235,8 @@ fun ChannelTabStrip(selected: ChannelTab, onSelect: (ChannelTab) -> Unit, modifi
             .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ChannelTab.entries.forEach { tab ->
+        // Shorts are hidden in Crystal Play
+        ChannelTab.entries.filter { it != ChannelTab.Shorts }.forEach { tab ->
             val isSelected = tab == selected
             val background by animateColorAsState(
                 targetValue = when {
