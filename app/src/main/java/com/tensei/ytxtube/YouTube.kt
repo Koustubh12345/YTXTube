@@ -206,6 +206,27 @@ object YouTube {
             .mapNotNull { it.toVideoItem() }
     }
 
+    /** Playlists matching a search (first page only). */
+    suspend fun searchPlaylists(query: String): List<PlaylistRef> = withContext(Dispatchers.IO) {
+        val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.PLAYLISTS), "")
+        SearchInfo.getInfo(service, handler).relatedItems
+            .filterIsInstance<org.schabi.newpipe.extractor.playlist.PlaylistInfoItem>()
+            .mapNotNull { item ->
+                val id = Regex("[?&]list=([\\w-]+)").find(item.url.orEmpty())?.groupValues?.get(1)
+                    ?: return@mapNotNull null
+                val count = item.streamCount
+                PlaylistRef(
+                    id = id,
+                    title = item.name.orEmpty().ifBlank { "Playlist" },
+                    thumbnail = item.thumbnails.firstOrNull()?.url,
+                    subtitle = listOfNotNull(
+                        item.uploaderName?.takeIf { it.isNotBlank() },
+                        if (count > 0) "$count videos" else null,
+                    ).joinToString(" · ").ifBlank { null },
+                )
+            }
+    }
+
     suspend fun searchPage(query: String, pageUrl: String? = null): FeedPage = withContext(Dispatchers.IO) {
         val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
         if (pageUrl.isNullOrBlank()) {

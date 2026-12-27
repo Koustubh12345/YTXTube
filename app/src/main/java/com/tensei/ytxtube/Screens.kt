@@ -85,6 +85,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 
@@ -948,6 +949,8 @@ class SearchState(private val scope: CoroutineScope) {
         private set
     var results by mutableStateOf<List<VideoItem>>(emptyList())
         private set
+    var playlists by mutableStateOf<List<PlaylistRef>>(emptyList())
+        private set
     var suggestions by mutableStateOf<List<String>>(emptyList())
         private set
     var suggestionsLoading by mutableStateOf(false)
@@ -967,6 +970,7 @@ class SearchState(private val scope: CoroutineScope) {
         query = ""
         submitted = ""
         results = emptyList()
+        playlists = emptyList()
         suggestions = emptyList()
         suggestionsLoading = false
         loading = false
@@ -982,6 +986,7 @@ class SearchState(private val scope: CoroutineScope) {
             if (submitted.isNotEmpty() || results.isNotEmpty() || error != null || loading) {
                 submitted = ""
                 results = emptyList()
+                playlists = emptyList()
                 error = null
                 loading = false
                 job?.cancel()
@@ -1010,8 +1015,9 @@ class SearchState(private val scope: CoroutineScope) {
         error = null
         job?.cancel()
         job = scope.launch {
+            val playlistsDeferred = async { runCatching { YouTube.searchPlaylists(q) }.getOrDefault(emptyList()) }
             runCatching { YouTube.search(q) }
-                .onSuccess { results = it; generation++ }
+                .onSuccess { results = it; playlists = playlistsDeferred.await(); generation++ }
                 .onFailure { error = YouTube.friendlyError(it) }
             loading = false
         }
@@ -1025,6 +1031,7 @@ fun SearchScreen(
     onBack: () -> Unit,
     onOpen: (VideoItem) -> Unit,
     scrollToTop: Int = 0,
+    onOpenPlaylist: (PlaylistRef) -> Unit = {},
 ) {
     val c = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1329,7 +1336,7 @@ fun SearchScreen(
                     )
                 }
             }
-            state.results.isEmpty() -> EmptyState(
+            state.results.isEmpty() && state.playlists.isEmpty() -> EmptyState(
                 icon = Icons.Rounded.History,
                 title = "Nothing found",
                 body = "No videos matched “${state.submitted}”.",
@@ -1338,6 +1345,37 @@ fun SearchScreen(
                 val list = rememberScrollToTop(scrollToTop)
                 LaunchedEffect(state.generation) { list.scrollToItem(0) }
                 LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
+                if (state.playlists.isNotEmpty()) {
+                    item(key = "playlist_results") {
+                        Column(Modifier.padding(top = 4.dp, bottom = 8.dp)) {
+                            Text(
+                                "Playlists",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                            androidx.compose.foundation.lazy.LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(state.playlists, key = { it.id }) { pl ->
+                                    Column(
+                                        Modifier
+                                            .width(150.dp)
+                                            .pressable(pressedScale = 0.97f) { onOpenPlaylist(pl) },
+                                    ) {
+                                        Thumbnail(pl.thumbnail, Modifier.size(width = 150.dp, height = 84.dp), radius = 12)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(pl.title, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        pl.subtitle?.let {
+                                            Text(it, color = c.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 items(state.results, key = { it.id }) { video ->
                     VideoCard(video, onClick = {
                         val currentQuery = state.submitted.trim().ifEmpty { state.query.trim() }

@@ -423,14 +423,20 @@ fun YtxTubeApp() {
 
     fun handleIntent(inIntent: Intent?) {
         val target = parseIncomingIntent(inIntent) ?: return
+        if (target.videoId == null && target.playlistId != null) {
+            openPlaylist = PlaylistRef(target.playlistId, "Playlist", null, null)
+            player.expanded = false
+            return
+        }
+        val videoId = target.videoId ?: return
         run {
             player.open(
                 VideoItem(
-                    id = target.videoId,
+                    id = videoId,
                     title = "",
                     channel = "",
                     channelUrl = null,
-                    thumbnail = "https://i.ytimg.com/vi/${target.videoId}/hqdefault.jpg",
+                    thumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                     avatar = null,
                     durationSec = 0L,
                     views = 0L,
@@ -686,6 +692,7 @@ fun YtxTubeApp() {
                 contentPadding,
                 onBack = { openSearch = false },
                 onOpen = player::open,
+                onOpenPlaylist = { ref -> openPlaylist = ref },
             )
         }
 
@@ -1169,7 +1176,7 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
     }
 }
 
-internal data class YouTubeLinkTarget(val videoId: String, val isShort: Boolean)
+internal data class YouTubeLinkTarget(val videoId: String?, val isShort: Boolean, val playlistId: String? = null)
 
 internal fun parseIncomingIntent(intent: Intent?): YouTubeLinkTarget? {
     if (intent == null) return null
@@ -1183,12 +1190,16 @@ internal fun parseIncomingIntent(intent: Intent?): YouTubeLinkTarget? {
 
 internal fun parseYouTubeLink(text: String): YouTubeLinkTarget? {
     if (text.isBlank()) return null
-    val urlRegex = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
+    val listId = Regex("(?i)[?&]list=([\\w-]{10,})").find(text)?.groupValues?.get(1)
+    val urlRegex = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.|music\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
     val match = urlRegex.find(text)
     if (match != null) {
         val videoId = match.groupValues[1]
         val isShort = text.contains("/shorts/", ignoreCase = true)
         return YouTubeLinkTarget(videoId, isShort)
+    }
+    if (listId != null && Regex("(?i)youtube\\.com/playlist").containsMatchIn(text)) {
+        return YouTubeLinkTarget(null, false, listId)
     }
     if (text.matches(Regex("""^[\w-]{11}$"""))) {
         return YouTubeLinkTarget(text, false)
