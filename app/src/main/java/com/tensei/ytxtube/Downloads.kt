@@ -435,7 +435,7 @@ object Downloads {
     var saveSubtitles by mutableStateOf(false)
         private set
 
-    fun setSaveSubtitles(value: Boolean) {
+    fun updateSaveSubtitles(value: Boolean) {
         saveSubtitles = value
         if (::prefs.isInitialized) prefs.edit().putBoolean("save_subtitles", value).apply()
     }

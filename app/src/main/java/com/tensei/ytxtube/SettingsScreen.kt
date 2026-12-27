@@ -1442,7 +1442,7 @@ private fun GeneralModificationContent(context: Context) {
             title = I18n.t("save_subtitles", "Save subtitles"),
             subtitle = I18n.t("save_subtitles_sub", "Save captions as an .srt file next to the video"),
             checked = Downloads.saveSubtitles,
-            onCheckedChange = { Downloads.setSaveSubtitles(it) },
+            onCheckedChange = { Downloads.updateSaveSubtitles(it) },
         )
     }
 
