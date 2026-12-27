@@ -201,15 +201,15 @@ class UpdateState(private val scope: CoroutineScope) {
 
     private fun fetchLatest(): UpdateInfo? {
         val request = Request.Builder()
-            .url("https://api.github.com/repos/Koustubh12345/YTXTube/releases/latest")
+            .url("https://api.github.com/repos/windows1984xp/YTXTubexp/releases/latest")
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "CrystalPlay/${BuildConfig.VERSION_NAME}")
             .build()
         Net.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val json = JSONObject(response.body?.string().orEmpty())
             val tag = json.optString("tag_name").ifBlank { return null }
-            val version = tag.removePrefix("v").removePrefix("V").trim()
+            val version = tag.removePrefix("cp-v").removePrefix("cp-").removePrefix("v").removePrefix("V").trim()
             if (version.isBlank()) return null
             val assets = json.optJSONArray("assets") ?: return null
             var apkUrl: String? = null
@@ -247,7 +247,7 @@ class UpdateState(private val scope: CoroutineScope) {
         if (target.exists()) target.delete()
         val request = Request.Builder()
             .url(update.apkUrl)
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "CrystalPlay/${BuildConfig.VERSION_NAME}")
             .build()
         Net.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")
