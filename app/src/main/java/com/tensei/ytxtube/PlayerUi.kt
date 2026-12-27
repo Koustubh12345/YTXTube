@@ -74,6 +74,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.WatchLater
@@ -81,6 +83,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.HighQuality
@@ -576,24 +579,20 @@ private val FullscreenPull = 96.dp
 @Composable
 private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    val reduced = rememberReducedMotion()
-
-
-    val radius by animateDpAsState(if (subscribed) 14.dp else 18.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
     Row(
         modifier = Modifier
             .squishOn(subscribed)
-            .height(34.dp)
+            .height(36.dp)
             .pressable(onClick = onClick)
-            .clip(RoundedCornerShape(radius))
+            .clip(CircleShape)
             .background(if (subscribed) c.secondaryContainer else c.onSurface)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = if (subscribed) 10.dp else 14.dp),
+            .padding(horizontal = if (subscribed) 12.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (subscribed) {
-            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = c.onSecondaryContainer, size = 15.dp)
-            Spacer(Modifier.width(5.dp))
+            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = c.onSecondaryContainer, size = 16.dp)
+            Spacer(Modifier.width(6.dp))
         }
         Text(
             if (subscribed) I18n.t("subscribed", "Subscribed") else I18n.t("subscribe", "Subscribe"),
@@ -602,6 +601,7 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
         )
     }
 }
+
 
 
 
@@ -617,17 +617,17 @@ private fun PlayerActions(state: PlayerState) {
             .bleed(20.dp)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountActions(state)
         if (item != null) {
             ActionPill(
-                icon = Icons.Rounded.Download,
+                icon = if (item.localUri != null) Icons.Rounded.DownloadDone else Icons.Outlined.Download,
                 label = if (item.localUri != null) I18n.t("downloaded", "Downloaded") else I18n.t("download", "Download"),
                 active = item.localUri != null,
                 flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 description = "Download video",
             ) {
                 if (item.localUri != null) {
@@ -646,11 +646,11 @@ private fun PlayerActions(state: PlayerState) {
                 }
             }
             ActionPill(
-                icon = Icons.Rounded.Share,
+                icon = Icons.Outlined.Share,
                 label = I18n.t("share", "Share"),
                 active = false,
                 flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 description = "Share video",
             ) {
                 val url = "https://youtu.be/${item.id}"
@@ -676,33 +676,75 @@ private fun Modifier.bleed(x: androidx.compose.ui.unit.Dp) = layout { measurable
 
 @Composable
 private fun AccountActions(state: PlayerState) {
+    val c = MaterialTheme.colorScheme
     val signedIn = state.accountState != null
     val like = state.currentLike
     val likes = state.displayLikes
     var lastLikes by remember { mutableStateOf(likes) }
     val rising = likes >= lastLikes
     SideEffect { lastLikes = likes }
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        ActionPill(
-            icon = if (like == LikeStatus.Like) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-            label = likes.takeIf { it > 0 }?.let { formatCount(it) },
-            active = like == LikeStatus.Like,
-            flourish = Flourish.Pop,
-            labelRollsUp = rising,
-            shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
-            description = "Like",
+    val liked = like == LikeStatus.Like
+    val disliked = like == LikeStatus.Dislike
+    val likeTint by androidx.compose.animation.animateColorAsState(if (liked) c.primary else c.onSurface, tween(220), label = "likeInk")
+    val dislikeTint by androidx.compose.animation.animateColorAsState(if (disliked) c.primary else c.onSurface, tween(220), label = "dislikeInk")
+    Row(
+        modifier = Modifier
+            .height(36.dp)
+            .clip(CircleShape)
+            .background(c.surfaceContainerHigh),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .squishOn(liked)
+                .pressable { state.toggleLike() }
+                .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
+                .padding(start = 13.dp, end = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            state.toggleLike()
+            FlourishIcon(
+                if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                "Like",
+                active = liked,
+                kind = Flourish.Pop,
+                tint = likeTint,
+                size = 18.dp,
+                sparkColor = c.primary,
+            )
+            likes.takeIf { it > 0 }?.let { formatCount(it) }?.let { label ->
+                Spacer(Modifier.width(6.dp))
+                RollingText(label, likeTint, up = rising, fontSize = 12.5.sp)
+            }
         }
-        ActionPill(
-            icon = if (like == LikeStatus.Dislike) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-            label = state.displayDislikes.takeIf { it >= 0 }?.let { formatCount(it) },
-            active = like == LikeStatus.Dislike,
-            flourish = Flourish.Droop,
-            shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
-            description = "Dislike",
+        Box(
+            Modifier
+                .width(1.dp)
+                .height(18.dp)
+                .background(c.onSurface.copy(alpha = 0.14f)),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .squishOn(disliked)
+                .pressable { state.toggleDislike() }
+                .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
+                .padding(start = 11.dp, end = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            state.toggleDislike()
+            FlourishIcon(
+                if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                "Dislike",
+                active = disliked,
+                kind = Flourish.Droop,
+                tint = dislikeTint,
+                size = 18.dp,
+                sparkColor = c.primary,
+            )
+            state.displayDislikes.takeIf { it >= 0 }?.let { formatCount(it) }?.let { label ->
+                Spacer(Modifier.width(5.dp))
+                RollingText(label, dislikeTint, up = true, fontSize = 12.5.sp)
+            }
         }
     }
     ActionPill(
@@ -710,7 +752,7 @@ private fun AccountActions(state: PlayerState) {
         label = if (state.inWatchLater) I18n.t("saved", "Saved") else I18n.t("save", "Save"),
         active = state.inWatchLater,
         flourish = Flourish.Drop,
-        shape = RoundedCornerShape(18.dp),
+        shape = CircleShape,
         description = "Save to Watch later",
     ) {
         if (signedIn) state.toggleWatchLater()
@@ -737,15 +779,15 @@ private fun ActionPill(
             .squishOn(active)
             .height(36.dp)
             .pressable(onClick = onClick)
-
-            .background(bg, shape)
+            .clip(shape)
+            .background(bg)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FlourishIcon(icon, description, active = active, kind = flourish, tint = tint, size = 18.dp, sparkColor = c.primary)
         if (label != null) {
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(6.dp))
             RollingText(label, tint, up = labelRollsUp, fontSize = 12.5.sp)
         }
     }

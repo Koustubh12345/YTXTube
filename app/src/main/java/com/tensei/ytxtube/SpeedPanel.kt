@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Headphones
@@ -82,7 +84,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 
-private val ModeButtonShape = RoundedCornerShape(18.dp)
+private val ModeButtonShape = CircleShape
 
 
 @Composable
@@ -99,15 +101,20 @@ fun SpeedButton(state: PlayerState) {
         tween(220), label = "speedBg",
     )
     val ink by animateColorAsState(if (sticky) c.onPrimary else c.onSurface, tween(220), label = "speedInk")
-    Box(
+    Row(
         Modifier
             .squishOn(sticky)
-            .size(width = 48.dp, height = 36.dp)
+            .height(36.dp)
+            .widthIn(min = 52.dp)
             .pressable { state.speedPanelOpen = !state.speedPanelOpen }
-            .background(bg, ModeButtonShape),
-        contentAlignment = Alignment.Center,
+            .clip(ModeButtonShape)
+            .background(bg)
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(PlaybackSpeed.label(state.speed) + "×", color = ink, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+        Icon(Icons.Rounded.Speed, "Playback speed", tint = ink, modifier = Modifier.size(15.dp))
+        Text(PlaybackSpeed.label(state.speed) + "×", color = ink, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -123,7 +130,8 @@ fun AudioOnlyButton(state: PlayerState) {
             .squishOn(on)
             .size(width = 44.dp, height = 36.dp)
             .pressable { state.setAudioOnly(!on) }
-            .background(bg, ModeButtonShape),
+            .clip(ModeButtonShape)
+            .background(bg),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

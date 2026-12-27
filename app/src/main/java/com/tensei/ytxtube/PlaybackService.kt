@@ -406,6 +406,7 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
     private val io = Executors.newSingleThreadExecutor()
     private var videoId: String? = null
     private var session: InnerTube.WatchSession? = null
+    private var starting = false
     private var startedAt = 0L
 
     private val starts = ArrayList<Double>()
@@ -422,12 +423,19 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
         finish()
         videoId = id
         if (id == null || !Account.signedIn) return
+        beginSession(id)
+    }
+
+    private fun beginSession(id: String) {
+        if (starting) return
+        starting = true
         startedAt = android.os.SystemClock.elapsedRealtime()
-        if (player.isPlaying) startStretch()
+        if (player.isPlaying && stretchFrom == null) startStretch()
         io.execute {
             val started = runCatching { InnerTube.startWatch(id) }
                 .onFailure { Log.w("YTXTube", "watch start for $id", it) }.getOrNull()
             main.post {
+                starting = false
                 if (videoId == id) {
                     session = started
                     if (started != null && player.isPlaying && stretchFrom == null) startStretch()
@@ -438,9 +446,11 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (videoId == null || !Account.signedIn) return
+        val id = videoId ?: return
+        if (!Account.signedIn) return
         if (isPlaying) {
-            startStretch()
+            if (session == null && !starting) beginSession(id)
+            else startStretch()
         } else {
             endStretch(player.currentPosition)
             send(playing = false, final = false)
@@ -448,6 +458,21 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
     }
 
     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+            oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
+            videoId != null
+        ) {
+            // Repeat One looped the video: close the previous play with final=1
+            // and open a fresh session with new tracking tokens.
+            val id = videoId!!
+            endStretch(oldPosition.positionMs)
+            send(playing = false, final = true)
+            session = null
+            starts.clear(); ends.clear()
+            pings = 0
+            if (Account.signedIn) beginSession(id)
+            return
+        }
         if (stretchFrom == null) return
         endStretch(oldPosition.positionMs)
 
@@ -462,6 +487,7 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
         send(playing = false, final = true)
         videoId = null
         session = null
+        starting = false
         starts.clear(); ends.clear()
         pings = 0
     }
@@ -480,7 +506,8 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
 
     private fun schedule() {
         main.removeCallbacks(tick)
-        main.postDelayed(tick, PING_DELAYS_MS.getOrElse(pings) { PING_DELAYS_MS.last() })
+        val defaultDelay = session?.flushIntervalMs ?: PING_DELAYS_MS.last()
+        main.postDelayed(tick, PING_DELAYS_MS.getOrElse(pings) { defaultDelay })
     }
 
     private fun onTick() {

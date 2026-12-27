@@ -751,51 +751,21 @@ fun VideoContent(
                                 else -> "${resolvedHeight}p"
                             }
                             val qualityActive = QualityPreference.height != null
-                            Box(
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (speedActive) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.36f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (speedActive) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
-                                        shape = RoundedCornerShape(8.dp),
-                                    )
-                                    .clickable(enabled = enabled) { touched(); state.sheet = PlayerSheet.Speed }
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = speedLabel,
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                )
-                            }
+                            PlayerOverlayPill(
+                                label = speedLabel,
+                                icon = Icons.Rounded.Speed,
+                                active = speedActive,
+                                enabled = enabled,
+                                contentDescription = "Playback speed",
+                            ) { touched(); state.sheet = PlayerSheet.Speed }
                             Spacer(Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (qualityActive) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.36f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (qualityActive) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.28f),
-                                        shape = RoundedCornerShape(8.dp),
-                                    )
-                                    .clickable(enabled = enabled) { touched(); state.sheet = PlayerSheet.Quality }
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = qualityLabel,
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                )
-                            }
+                            PlayerOverlayPill(
+                                label = qualityLabel,
+                                icon = if (resolvedHeight == null) Icons.Rounded.HighQuality else null,
+                                active = qualityActive,
+                                enabled = enabled,
+                                contentDescription = "Quality",
+                            ) { touched(); state.sheet = PlayerSheet.Quality }
                             Spacer(Modifier.width(4.dp))
                         }
                         // Clear air before the fullscreen toggle so it
@@ -1494,6 +1464,48 @@ private fun BoxScope.ErrorPanel(message: String, onRetry: () -> Unit, onCollapse
 }
 
 @Composable
+private fun PlayerOverlayPill(
+    label: String,
+    icon: ImageVector?,
+    active: Boolean,
+    enabled: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val bg by animateColorAsState(
+        if (active) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.44f),
+        tween(180),
+        label = "overlayPillBg",
+    )
+    Row(
+        modifier = Modifier
+            .height(30.dp)
+            .pressable(enabled = enabled, onClick = onClick)
+            .clip(CircleShape)
+            .background(bg)
+            .border(
+                width = if (active) 1.dp else 0.75.dp,
+                color = if (active) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f),
+                shape = CircleShape,
+            )
+            .padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription, tint = Color.White, modifier = Modifier.size(14.dp))
+        }
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun GlassButton(
     icon: ImageVector,
     description: String,
@@ -1516,14 +1528,14 @@ private fun GlassButton(
                         backdrop,
                         glassSpec(
                             shape = CircleShape,
-                            tint = glassOverlayFill(0.42f),
+                            tint = glassOverlayFill(0.34f),
                             blur = 16.dp,
                             refractionHeight = 9.dp,
                             refractionAmount = 15.dp,
                         ),
                     )
                 } else {
-                    Modifier.background(if (tinted) Color.Black.copy(alpha = 0.38f) else Color.Transparent)
+                    Modifier.background(if (tinted) Color.Black.copy(alpha = 0.34f) else Color.Transparent)
                 },
             ),
         contentAlignment = Alignment.Center,
