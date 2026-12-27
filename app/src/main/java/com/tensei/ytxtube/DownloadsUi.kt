@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -392,14 +393,34 @@ private fun DownloadRow(task: DownloadTask, onOpen: (() -> Unit)?) {
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     when (task.status) {
-                        DownloadStatus.Downloading, DownloadStatus.Queued, DownloadStatus.Processing -> DropdownMenuItem(
+                        DownloadStatus.Downloading, DownloadStatus.Processing -> DropdownMenuItem(
                             text = { Text("Pause") },
                             onClick = { menu = false; Downloads.pause(task) },
                         )
-                        DownloadStatus.Paused, DownloadStatus.Failed -> DropdownMenuItem(
-                            text = { Text("Resume") },
-                            onClick = { menu = false; Downloads.resume(task) },
-                        )
+                        DownloadStatus.Queued -> {
+                            DropdownMenuItem(
+                                text = { Text("Move to top") },
+                                onClick = { menu = false; Downloads.moveToTop(task) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Pause") },
+                                onClick = { menu = false; Downloads.pause(task) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cancel all waiting") },
+                                onClick = { menu = false; Downloads.cancelQueued() },
+                            )
+                        }
+                        DownloadStatus.Paused, DownloadStatus.Failed -> {
+                            DropdownMenuItem(
+                                text = { Text("Resume") },
+                                onClick = { menu = false; Downloads.resume(task) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Retry with fewer connections") },
+                                onClick = { menu = false; Downloads.retryWithFewerConnections(task) },
+                            )
+                        }
                         DownloadStatus.Complete -> DropdownMenuItem(
                             text = { Text("Play offline") },
                             onClick = { menu = false; onOpen?.invoke() },
@@ -487,5 +508,135 @@ fun formatBytes(bytes: Long): String {
         mb >= 10 -> String.format(Locale.US, "%.0f MB", mb)
         mb >= 1 -> String.format(Locale.US, "%.1f MB", mb)
         else -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlaylistDownloadSheet(feed: FeedState, onDismiss: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val unchecked = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    var maxHeight by remember { mutableStateOf(720) }
+
+    // Load the whole playlist (it arrives in pages) so nothing is missed.
+    LaunchedEffect(feed) {
+        var guard = 0
+        while (feed.hasMore && guard < 60) {
+            if (!feed.loading) feed.loadMore()
+            kotlinx.coroutines.delay(400)
+            guard++
+        }
+    }
+    val videos = feed.videos
+    val chosen = videos.filter { it.id !in unchecked }
+    val stillLoading = feed.hasMore || feed.loading
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+        ) {
+            Text("Download playlist", fontFamily = RoundedHeavy, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (stillLoading) "Loading the list… ${videos.size} videos so far" else "${videos.size} videos",
+                color = c.onSurfaceVariant,
+                fontSize = 12.5.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(1080 to "Up to 1080p", 720 to "Up to 720p", 480 to "Up to 480p", 360 to "Up to 360p", 0 to "Audio only")
+                    .forEach { (h, label) ->
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(if (maxHeight == h) c.primary else c.surfaceContainerHigh)
+                                .clickable { maxHeight = h }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                label,
+                                color = if (maxHeight == h) c.onPrimary else c.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${chosen.size} selected",
+                    color = c.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (unchecked.isEmpty()) "Untick all" else "Tick all",
+                    color = c.primary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clickable {
+                            if (unchecked.isEmpty()) unchecked.addAll(videos.map { it.id }) else unchecked.clear()
+                        }
+                        .padding(8.dp),
+                )
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                items(videos, key = { it.id }) { video ->
+                    val on = video.id !in unchecked
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { if (on) unchecked.add(video.id) else unchecked.remove(video.id) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (on) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            null,
+                            tint = if (on) c.primary else c.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            video.title,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = {
+                    Downloads.enqueuePlaylist(chosen, maxHeight)
+                    Toast.makeText(context, "Adding ${chosen.size} videos to downloads", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                },
+                enabled = chosen.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
+            ) {
+                Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Download ${chosen.size} videos", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+        }
     }
 }

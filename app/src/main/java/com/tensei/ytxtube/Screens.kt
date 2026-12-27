@@ -894,6 +894,7 @@ fun PlaylistScreen(
     channelAvatarSeed: Map<String, String?> = emptyMap(),
 ) {
     LaunchedEffect(playlist.id) { feed.ensureLoaded() }
+    var showPlaylistDownload by remember { mutableStateOf(false) }
     val avatarSeed = remember(channelAvatarSeed) { channelAvatarSeed }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
     CollapsingHeaderLayout(
@@ -906,9 +907,13 @@ fun PlaylistScreen(
                 fontFamily = RoundedHeavy, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, letterSpacing = (-0.8).sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (playlist.id != "DL" && feed.videos.isNotEmpty()) {
+                CircleAction(Icons.Rounded.Download, "Download playlist") { showPlaylistDownload = true }
+            }
         }
         },
     ) { top ->
+        if (showPlaylistDownload) PlaylistDownloadSheet(feed) { showPlaylistDownload = false }
         if (feed.videos.isEmpty() && !feed.loading && feed.error == null && !feed.hasMore) {
             val icon = if (playlist.id == "DL") Icons.Rounded.Download else Icons.Rounded.VideoLibrary
             val title = if (playlist.id == "DL") "No downloads yet" else "Nothing here yet"
