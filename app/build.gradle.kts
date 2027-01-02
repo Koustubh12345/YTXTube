@@ -12,8 +12,8 @@ android {
         applicationId = "com.crystalplay.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2-test"
+        versionCode = 4
+        versionName = "1.0.2"
     }
 
     signingConfigs {
@@ -56,11 +56,6 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
 
-
-
-
-
-
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false
@@ -79,19 +74,13 @@ android {
                 "META-INF/LGPL2.1",
                 "META-INF/*.kotlin_module",
                 "META-INF/DEPENDENCIES",
-
                 "META-INF/com/android/build/**",
                 "META-INF/version-control-info.textproto",
                 "META-INF/*.version",
-
-
                 "google/**",
                 "kotlin/**",
-
                 "okhttp3/internal/publicsuffix/publicsuffixes.gz",
-
                 "org/mozilla/javascript/resources/Messages_*.properties",
-
                 "DebugProbesKt.bin",
                 "META-INF/**/LICENSE.txt",
                 "META-INF/**/LICENSE",
@@ -123,7 +112,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-
     implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("io.github.kyant0:shapes:1.2.1")
 
@@ -140,7 +128,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.guava:guava:33.3.1-android")
-
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
